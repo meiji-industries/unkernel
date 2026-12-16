@@ -9,7 +9,7 @@ when the host has audio (wasm_driver_sound_init() < 0 means none, so a
 normal boot only pays for the code). With audio it is card 0 with one
 PCM (hw:0,0: /dev/snd/pcmC0D0p and controlC0), no mixer: U8 and S16_LE,
 mono or stereo, 8000-48000 Hz (continuous), up to 64 KiB of buffer,
-periods of 2 ms or more in a buffer of 10 ms or more. The PCM has a
+periods of 1 ms or more in a buffer of at least 384 frames. The PCM has a
 capture substream too (/dev/snd/pcmC0D0c) with the same formats when
 the init import's value has KWSND_INIT_CAPTURE (bit 30) set: a host
 that does not know of capture never sets it, and the capture imports
@@ -24,7 +24,7 @@ hw_params), which is direct-mapped, so the host reads and writes it at
 a plain linear address and mmap works through remap_pfn_range.
 
 An hrtimer on CLOCK_MONOTONIC (the host's monotonic clock) paces each
-stream every 2 to 10 ms (the period time, clamped). For playback each
+stream every 1 to 10 ms (half the period, clamped). For playback each
 tick hands the frames the elapsed time is worth to
 wasm_driver_sound_write(), which copies them out during the call, and
 advances the hardware pointer by as much; the host's return value
@@ -135,7 +135,7 @@ new file mode 100644
 + * plain linear address.
 + *
 + * Playback is paced by an hrtimer on CLOCK_MONOTONIC, which is the host's
-+ * monotonic clock (WASI clock_time_get), every 2 to 10 ms (the period time,
++ * monotonic clock (WASI clock_time_get), every 1 to 10 ms (half the period,
 + * clamped). Each tick works out how many frames the elapsed time is worth,
 + * hands that many frames of the ring to the host with
 + * wasm_driver_sound_write() (the host copies them out during the call) and
@@ -208,10 +208,10 @@ new file mode 100644
 +#define KWSND_EV_START		3
 +#define KWSND_EV_STOP		4	/* rate = 1 when the stream drained */
 +
-+#define KWSND_TICK_MIN_NS	(2 * NSEC_PER_MSEC)
++#define KWSND_TICK_MIN_NS	(1 * NSEC_PER_MSEC)
 +#define KWSND_TICK_MAX_NS	(10 * NSEC_PER_MSEC)
-+/* The shortest buffer: a short period is no reason for less slack. */
-+#define KWSND_BUFFER_MIN_NS	(10 * NSEC_PER_MSEC)
++/* The shortest buffer: 384 frames (3x128, 6x64; 8.0-8.7 ms at 48/44.1 kHz). */
++#define KWSND_BUFFER_MIN_FRAMES	384
 +/* A late tick hands over this much at least, however short the tick. */
 +#define KWSND_BURST_MIN_NS	(15 * NSEC_PER_MSEC)
 +/* In what wasm_driver_sound_init() returns: the host has a capture source. */
@@ -462,7 +462,7 @@ new file mode 100644
 +	if (!s->running)
 +		goto stopped;
 +	snd_pcm_stream_unlock_irqrestore(s->substream, flags);
-+	hrtimer_forward_now(timer, ns_to_ktime(s->tick_ns));
++	hrtimer_forward(timer, ktime_get(), ns_to_ktime(s->tick_ns));
 +	return HRTIMER_RESTART;
 +stopped:
 +	snd_pcm_stream_unlock_irqrestore(s->substream, flags);
@@ -492,8 +492,8 @@ new file mode 100644
 +						   UINT_MAX);
 +	if (err >= 0)
 +		err = snd_pcm_hw_constraint_minmax(runtime,
-+						   SNDRV_PCM_HW_PARAM_BUFFER_TIME,
-+						   KWSND_BUFFER_MIN_NS / NSEC_PER_USEC,
++						   SNDRV_PCM_HW_PARAM_BUFFER_SIZE,
++						   KWSND_BUFFER_MIN_FRAMES,
 +						   UINT_MAX);
 +	if (err < 0) {
 +		kfree(s);
@@ -544,7 +544,7 @@ new file mode 100644
 +	cancel_work_sync(&s->kick);	/* its events go before the prepare */
 +#endif
 +	hrtimer_cancel(&s->timer);
-+	s->tick_ns = clamp_t(u64, period_ns, KWSND_TICK_MIN_NS, KWSND_TICK_MAX_NS);
++	s->tick_ns = clamp_t(u64, period_ns / 2, KWSND_TICK_MIN_NS, KWSND_TICK_MAX_NS);
 +	s->burst = min_t(u64, runtime->buffer_size - 1,
 +			 div_u64(max_t(u64, 3 * s->tick_ns, KWSND_BURST_MIN_NS) *
 +				 runtime->rate, NSEC_PER_SEC));
