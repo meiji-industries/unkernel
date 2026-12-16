@@ -109,7 +109,7 @@ function realtimeNs(): bigint {
  * isolated): those wake late.
  */
 let shortWaitWord: Int32Array | null | undefined;
-const SHORT_WAIT_MS = 4;
+const SHORT_WAIT_MS = 16;
 
 function shortWait(done: () => void, ms: number): void {
 	if (shortWaitWord === undefined) {
@@ -518,7 +518,10 @@ export class WasiHost {
 					};
 					k.idleWake = done;
 					if (wait !== Infinity) timer = setTimeout(done, Math.max(0, wait));
-					if (wait >= 1 && wait < SHORT_WAIT_MS) shortWait(done, wait);
+					// SMP watchIrqWord already arms an Atomics.waitAsync with the exact wait timeout;
+					// on UP (or before secondaries start), shortWait avoids setTimeout's 4 ms clamp for sub-16 ms waits.
+					if (wait > 0 && wait < SHORT_WAIT_MS && (!k.secondaries.length || k.irqAddr === undefined))
+						shortWait(done, wait);
 					// SMP: an IPI from another CPU (a change of wasm_host_irqs).
 					k.watchIrqWord(done, wait === Infinity ? 60000 : Math.max(0, wait));
 				});
