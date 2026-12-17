@@ -168,6 +168,11 @@ pub var simd_ok: bool = false;
 /// The host's relaxed multiply-adds are fused (cap_fma, with cap_simd); set
 /// like `table_ok`.
 pub var fma_ok: bool = false;
+/// FP guard hoisting (the ISA's `fpBegin`/`fpEntry`; A64: emit.zig): failed
+/// checks in one module before it is compiled a level lower.
+pub const fp_miss_limit = 16;
+/// Blocks remembered with a lowered FP level (direct-mapped by pc).
+pub const fp_caps = 1024;
 /// Most blocks in one compiled region (see "regions" below).
 pub const max_members = 16;
 /// A region compiled for a page also takes the blocks of that page that have
@@ -285,6 +290,20 @@ pub const State = if (enabled) extern struct {
     /// CRC tables the compiled CRC32/CRC32C ops read cpu-relative
     /// (`CrcTab`; A64's CRC32B/H/W/X, CRC32CB/CH/CW/CX).
     crc: CrcTab,
+    /// Address of the guest registers of the running `run` (A64: `struct
+    /// kw_regs`), for the ISA's compile hooks; 0 outside `run`.
+    run_regs: u64,
+    /// FP level of the module emitted last (the ISA's `fpBegin`), for `install`.
+    fp_emit_level: u8,
+    /// Set by a failed FP check before it hands an op back; `fpHandBack`
+    /// clears it.
+    fp_flag: u32,
+    /// FP level per pool entry (0: each op guarded) and its failed checks.
+    fp_level: [npool]u8,
+    fp_miss: [npool]u8,
+    /// `~pc & ~3 | level`, the highest level of a block whose module failed
+    /// its checks (`fpCap`; 0: empty).
+    fp_cap: [fp_caps]u64,
     buf: [buf_size]u8,
 } else extern struct {};
 
@@ -750,6 +769,39 @@ pub inline fn lastSlot(cpu: *Cpu) u32 {
 /// `enter` returned "handed back" (the interpreter finishes the pass).
 pub inline fn handedBack(cpu: *Cpu) void {
     cpu.priv.jit.handbacks += 1;
+}
+
+/// The `fp_cap` entry of pc: its page number folded in, so that blocks at the
+/// same offset of different pages (page-aligned functions) do not collide.
+fn fpCapIdx(pc: u64) usize {
+    return @intCast(((pc >> 2) ^ (pc >> 12)) & (fp_caps - 1));
+}
+
+/// Highest FP level a module holding the block at pc may take: 2 unless a
+/// module with it failed its checks. An entry is ~pc | level (0: empty).
+pub fn fpCap(cpu: *Cpu, pc: u64) u8 {
+    const v = cpu.priv.jit.fp_cap[fpCapIdx(pc)];
+    return if (v & ~@as(u64, 3) == ~pc & ~@as(u64, 3)) @intCast(v & 3) else 2;
+}
+
+/// After a hand-back from pool entry s: a failed FP check counts against its
+/// module; at `fp_miss_limit` the module is freed and its blocks are
+/// compiled again, when hot, one level lower.
+pub fn fpHandBack(cpu: *Cpu, s: u32) void {
+    const st = &cpu.priv.jit;
+    if (st.fp_flag == 0) return;
+    st.fp_flag = 0;
+    if (st.owner[s] == 0 or st.fp_level[s] == 0) return;
+    st.fp_miss[s] += 1;
+    if (st.fp_miss[s] < fp_miss_limit) return;
+    const lower = st.fp_level[s] - 1;
+    for (st.members[s], st.member_op[s]) |m, o| {
+        if (m == 0) continue;
+        const b = &cpu.priv.blocks[m - 1];
+        if (@as(u16, @truncate(b.op)) != o) continue; // the table entry holds another block now
+        st.fp_cap[fpCapIdx(b.pc)] = (~b.pc & ~@as(u64, 3)) | @min(lower, fpCap(cpu, b.pc));
+    }
+    freeSlot(cpu, s, .other);
 }
 
 /// The block whose code returned from `enter`: the entered block, or the
@@ -2108,6 +2160,8 @@ pub fn Jit(comptime I: type) type {
             }
             costShift(st, r);
             st.owner[i] = rg.idx[0] + 1;
+            st.fp_level[i] = st.fp_emit_level;
+            st.fp_miss[i] = 0;
             // A self-loop's own module takes no members either: `findRegion` would
             // otherwise pull it into the next region of its page (kbench fp's dgemm
             // loop: 457 MIPS as a member, 540 on its own).
@@ -2337,6 +2391,7 @@ pub fn Jit(comptime I: type) type {
             while (u < all.len and u < lim and I.supported(all[u])) u += 1;
             if (u == 0) return error.Unsupported;
             limit.* = u;
+            cpu.priv.jit.fp_emit_level = 0;
             const max_m = @min(cpu.priv.jit.region_max, max_members);
             if (rg) |r| if (cpu.priv.jit.caps & cap_v2 != 0) {
                 if (try emitRegionV2(cpu, r, closed or r.n >= max_m)) |len| return len;
@@ -2346,6 +2401,7 @@ pub fn Jit(comptime I: type) type {
             const can_grow = !closed and !self_loop and (if (rg) |r| r.n < max_m else max_m > 1);
 
             const e = newEmit(cpu, rg);
+            if (@hasDecl(I, "fpBegin")) I.fpBegin(e, cpu, b, rg);
             // b's per-member state (a region's members set their own).
             I.beginMember(e, all[0..u]);
             // A region's prologue and epilogue cover the union over its members:
@@ -2409,6 +2465,7 @@ pub fn Jit(comptime I: type) type {
                 if (@hasDecl(I, "beginRegion")) I.beginRegion(e, cpu, r, use);
                 emitMembers(e, cpu, r);
             } else {
+                if (@hasDecl(I, "fpEntry")) I.fpEntry(e, b, all[0..u]);
                 if (self_loop) {
                     if (@hasDecl(I, "loopPreheader")) I.loopPreheader(e, b, all[0..u]);
                     e.open(W.loop, W.void_t);
@@ -2912,6 +2969,7 @@ pub fn Jit(comptime I: type) type {
             e.k64(blocks_off + @as(u64, rg.idx[m]) * @sizeOf(Block));
             e.op(W.i64_add);
             e.set(l_cur);
+            if (@hasDecl(I, "fpEntry")) I.fpEntry(e, b, all[0..u]);
             // A self-loop (a guest: its home is a module of its own) branches
             // back to its start through `backEdge`, as in that module.
             const self_loop = u == all.len and I.selfLoop(all[all.len - 1], b);

@@ -473,6 +473,8 @@ pub const FPSR_UFC: u32 = 1 << 3;
 pub const FPSR_IXC: u32 = 1 << 4;
 pub const FPSR_IDC: u32 = 1 << 7;
 pub const FPSR_QC: u32 = 1 << 27;
+/// The five cumulative exception flags.
+pub const FPSR_CUMULATIVE: u32 = FPSR_IOC | FPSR_DZC | FPSR_OFC | FPSR_UFC | FPSR_IXC;
 /// FPSR bits that exist for AArch64 (the AArch32 NZCV bits read as zero).
 pub const FPSR_MASK: u32 = FPSR_QC | FPSR_IDC | FPSR_IXC | FPSR_UFC | FPSR_OFC | FPSR_DZC | FPSR_IOC;
 

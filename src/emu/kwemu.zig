@@ -133,7 +133,7 @@ const ppn_mask: u64 = (1 << 44) - 1;
 pub const block_ways = 4;
 const nsets = 8192;
 const nblocks = block_ways * nsets;
-/// Op arena (16 bytes per op, 6.45 MiB). With 128K ops, node's startup
+/// Op arena (16 bytes per op, 6.41 MiB). With 128K ops, node's startup
 /// filled it every ~2M instructions (about 270 resets per `npx --version`,
 /// each freeing every compiled block); 384K ops cut npx by ~7%.
 /// Two parts: the nursery [0, Priv.nursery), where blocks are decoded, and
@@ -141,10 +141,13 @@ const nblocks = block_ways * nsets;
 /// compiled (`tenure`). A full nursery is reset without touching compiled
 /// code (`resetNursery`); the tenured part is a ring whose oldest blocks
 /// make room (their code is dropped).
-const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops;
+const nops = 448 * 1024 - dtlb_extra_ops - xfer_extra_ops - fp_extra_ops;
 /// Ops given up for the JIT transfer cache (`jc.xfer_n` 16-byte entries + log + page filter)
 /// so `KW_CPU_SIZE` stays unchanged.
 const xfer_extra_ops = if (jc.enabled) jc.xfer_n + 64 else 0;
+/// Ops given up for the JIT's FP levels (`jc.fp_cap`, a level and a count per
+/// pool entry), so `KW_CPU_SIZE` stays unchanged.
+const fp_extra_ops = if (jc.enabled) (8 * jc.fp_caps + 2 * jc.npool + 16 + 15) / 16 else 0;
 /// Ops given up for the data TLBs beyond 1024 entries each, the fill log and
 /// the write-TLB reverse map (544.5 KiB), in steps of 1024 ops: 35K, so that
 /// KW_CPU_SIZE stays. The nursery shrinks by as much.
@@ -152,7 +155,7 @@ const dtlb_extra_ops = blk: {
     const extra: usize = 2 * (dtlb_n - 1024) * @sizeOf(Tlb) + @sizeOf(DLog) + @sizeOf(WRmap);
     break :blk (extra + 16 * 1024 - 1) / (16 * 1024) * 1024;
 };
-/// The tenured ring's size in ops (the nursery has the rest, 285K): it holds
+/// The tenured ring's size in ops (the nursery has the rest, 282K): it holds
 /// the compiled set of one run of a Bun-based program, and a smaller
 /// nursery made npm slower (a64/performance.md, Tenured ring).
 pub const ten_default = 128 * 1024;

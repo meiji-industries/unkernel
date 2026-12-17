@@ -280,6 +280,10 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
     const irq = cpu.irq_pending;
     if (irq) |p| if (p.* != 0) return stopEvent(cpu, .interrupt, .entry, 0);
     const x: [*]u64 = @ptrCast(&regs.x);
+    if (jc.enabled) cpu.priv.jit.run_regs = @intFromPtr(regs);
+    defer if (jc.enabled) {
+        cpu.priv.jit.run_regs = 0;
+    };
     const h = &cpu.priv.hart;
     const s: c.St = .{ .r = regs, .h = h, .m = cpu };
     const arena = cpu.opArena(Op);
@@ -382,6 +386,7 @@ pub fn run(cpu: *Cpu, regs: *Regs) u32 {
                 }
                 // Handed back before op `code`: the ops finish the pass.
                 jc.handedBack(cpu);
+                jc.fpHandBack(cpu, xs);
                 o = first + code;
                 cap = 0;
                 if (kwemu.stats_on) {

@@ -3011,9 +3011,13 @@ fn emitFpRun(e: *Emit, first: V, at: At) bool {
     }
     if (count < 3) return false;
     e.x.vec.fp_end = at.k + count;
-    fpcrFast(e);
-    ixcSet(e);
-    e.op(W.i32_and);
+    // The member's entry check established RMode nearest and IXC.
+    const checked = e.x.fp_checked;
+    if (!checked) {
+        fpcrFast(e);
+        ixcSet(e);
+        e.op(W.i32_and);
+    }
     var first_mask = true;
     while (inputs != 0) : (inputs &= inputs - 1) {
         get(e, @ctz(inputs));
@@ -3031,7 +3035,7 @@ fn emitFpRun(e: *Emit, first: V, at: At) bool {
         first_mask = false;
     }
     e.vop(cm.S.i32x4_all_true);
-    e.op(W.i32_and);
+    if (!checked) e.op(W.i32_and);
     e.open(W.@"if", W.void_t);
     for (run[0..count]) |v| {
         if (v.k == .fp_addp) {
@@ -3058,8 +3062,72 @@ fn emitFpRun(e: *Emit, first: V, at: At) bool {
     return true;
 }
 
+/// FADD, FSUB, FMUL, FDIV .2d in a member behind an FP entry check (emit.zig
+/// `fpEntry`): FPCR and FPSR hold e.x.fp_level's state, so at level 1 every
+/// result lane with a biased exponent of 2..2045, or a zero that is exact (a
+/// sum; a product with a zero factor; a quotient of a zero), raises nothing
+/// new, and at level 2 everything but a NaN lane (Arm's payload) is exact.
+/// Any other result hands the op back.
+fn emitFpBinChecked(e: *Emit, v: V, at: At) void {
+    const r_loc = lq + 2;
+    const t_loc = lq + 3;
+    get(e, v.n);
+    get(e, v.m);
+    vop(e, v.code);
+    e.tee(r_loc);
+    if (e.x.fp_level == 2) {
+        e.get(r_loc);
+        e.vop(cm.S.f64x2_ne);
+        e.vop(v128_any_true);
+    } else {
+        e.k32(1);
+        e.vop(cm.S.i64x2_shl);
+        e.tee(t_loc);
+        e.k64(@as(u64, 2) << 53);
+        e.vop(cm.S.i64x2_splat);
+        e.vop(cm.S.i64x2_add);
+        e.k32(55);
+        e.vop(cm.S.i64x2_shr_u);
+        k128(e, 0, 0);
+        e.vop(cm.S.i64x2_eq);
+        e.get(t_loc);
+        k128(e, 0, 0);
+        e.vop(cm.S.i64x2_eq);
+        if (v.x >= 2) {
+            get(e, v.n);
+            e.k32(1);
+            e.vop(cm.S.i64x2_shl);
+            k128(e, 0, 0);
+            e.vop(cm.S.i64x2_eq);
+            if (v.x == 2) {
+                get(e, v.m);
+                e.k32(1);
+                e.vop(cm.S.i64x2_shl);
+                k128(e, 0, 0);
+                e.vop(cm.S.i64x2_eq);
+                e.vop(v128_or);
+            }
+            e.vop(v128_and);
+        }
+        e.vop(v128_andnot);
+        e.vop(v128_any_true);
+    }
+    e.open(W.@"if", W.void_t);
+    jit.fpFail(e);
+    e.handBack(at.k, at.pc);
+    e.close();
+    e.get(r_loc);
+    cm.setV(e, v.d);
+}
+
+pub fn fpCheckable(v: V) bool {
+    if (v.k == .fp_mla) return jc.fma_ok and v.q and !isSc(v);
+    return v.k == .fp_bin and v.size == 3 and v.q and !isSc(v) and !v.bc and v.x <= 3;
+}
+
 fn emitFpBin(e: *Emit, v: V, at: At) void {
     const dbl = v.size == 3;
+    if (e.x.fp_checked and fpCheckable(v)) return emitFpBinChecked(e, v, at);
     const a_loc = lq;
     const b_loc = lq + 1;
     const r_loc = lq + 2;
@@ -3270,6 +3338,62 @@ fn emitMlaPair(e: *Emit, l_a: u32, l_b: u32, l_d: u32, hi: bool, sub: bool, s_lo
 /// every active lane.
 fn emitFpMlaFused(e: *Emit, v: V, at: At) void {
     const dbl = v.size == 3;
+    if (e.x.fp_checked and fpCheckable(v)) {
+        // The member's entry check (emit.zig `fpEntry`): RMode nearest, FZ
+        // clear and FPSR.IXC set (level 2: all five flags), so a fused
+        // result whose lanes are all normal, or exact zeros (a zero addend
+        // and a zero factor; level 2: no lane a NaN), raises nothing new
+        // and is Arm's. Anything else hands the op back. Vn, Vd and a
+        // vector Vm keep their values until Vd is written.
+        const r_loc = lq;
+        const mask_loc = lq + 1;
+        const m_loc = lq + 2;
+        get(e, v.n);
+        getM(e, v);
+        if (v.bc and e.x.fp_level == 1) e.tee(m_loc);
+        get(e, v.d);
+        e.vop(if (dbl)
+            (if (v.x == 1) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+        else if (v.x == 1) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+        if (e.x.fp_level == 2) {
+            e.tee(r_loc);
+            e.get(r_loc);
+            e.vop(if (dbl) cm.S.f64x2_ne else cm.S.f32x4_ne);
+            e.vop(v128_any_true);
+            e.open(W.@"if", W.void_t);
+            jit.fpFail(e);
+            e.handBack(at.k, at.pc);
+            e.close();
+        } else {
+            // Every lane in range (biased exponent 2..253 / 2..2045) on the
+            // hot path; exact zeros behind it.
+            e.set(r_loc);
+            inRangeMask(e, r_loc, dbl);
+            e.tee(mask_loc);
+            e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+            e.op(W.i32_eqz);
+            e.open(W.@"if", W.void_t);
+            e.get(mask_loc);
+            isZeroMask(e, r_loc, dbl);
+            isZeroMask(e, cm.vloc(v.d & 31), dbl);
+            e.vop(v128_and);
+            isZeroMask(e, cm.vloc(v.n & 31), dbl);
+            isZeroMask(e, if (v.bc) m_loc else cm.vloc(v.m & 31), dbl);
+            e.vop(v128_or);
+            e.vop(v128_and);
+            e.vop(v128_or);
+            e.vop(if (dbl) cm.S.i64x2_all_true else cm.S.i32x4_all_true);
+            e.op(W.i32_eqz);
+            e.open(W.@"if", W.void_t);
+            jit.fpFail(e);
+            e.handBack(at.k, at.pc);
+            e.close();
+            e.close();
+        }
+        e.get(r_loc);
+        cm.setV(e, v.d & 31);
+        return;
+    }
     const n_loc = lq;
     const m_loc = lq + 1;
     const d_loc = lq + 2;

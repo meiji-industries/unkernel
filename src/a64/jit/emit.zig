@@ -39,6 +39,7 @@ const kwemu = @import("../../emu/kwemu.zig");
 const jc = @import("../../emu/jitcore.zig");
 const tier = @import("../tier.zig");
 const cm = @import("common.zig");
+const c = @import("../common.zig");
 const opexec = @import("../opexec.zig");
 const gen = @import("generic.zig");
 const vec = @import("vec.zig");
@@ -117,6 +118,12 @@ pub const EmitExt = struct {
     stale: bool = false,
     member: []const Op = &.{},
     scalar_end: usize = 0,
+    /// FP level of the module (`fpBegin`): 0 each op guarded, 1 FPCR
+    /// default and FPSR.IXC set, 2 also IOC, DZC, OFC, UFC set.
+    fp_level: u8 = 0,
+    /// The current member starts with the check of `fp_level` (`fpEntry`):
+    /// its FP ops may assume it.
+    fp_checked: bool = false,
     alu: alu.Ext = .{},
     alu_rg: alu.RgExt = .{},
     bits: bits.Ext = .{},
@@ -328,6 +335,81 @@ pub fn syncToMember(e: *Emit, t: usize) void {
 
 pub fn loopPreheader(e: *Emit, b: *const Block, o: []const Op) void {
     mem.loopPreheader(e, b, o);
+}
+
+/// MSR FPCR or MSR FPSR (register), which a module with FP entry checks must
+/// not run: they would change what its entry checks established.
+fn writesFpEnv(o: Op) bool {
+    if (family(o.h) != .none) return false;
+    const w: u32 = @truncate(o.aux());
+    return w & 0xffff_ffe0 == 0xd51b_4400 or w & 0xffff_ffe0 == 0xd51b_4420;
+}
+
+/// An op whose code relies on the member's FP entry check (generic.zig
+/// `fpCheckedResult` and `fmaFused`, vec.zig `fpCheckable`); other ops keep their
+/// own guards either way.
+fn fpChecked(o: Op) bool {
+    if (family(o.h) != .none) return false;
+    if (gen.decode(o.aux())) |f| return f.kind == .farith or f.kind == .fsqrt or (f.kind == .fmadd and jc.fma_ok);
+    if (vec.decode(o.aux())) |v| return vec.fpCheckable(v);
+    return false;
+}
+
+/// The module's FP level, from the FP state now (a level whose checks
+/// would fail at once only costs a recompile): 2 if FPSR holds all five
+/// flags, 1 if it holds IXC, else 0; 0 under a rounding mode or FZ, with a
+/// member that writes FPCR or FPSR, or without SIMD; and no higher than
+/// failed checks recorded for its blocks allow (jc.fpCap).
+pub fn fpBegin(e: *Emit, cpu: *Cpu, b: *const Block, rg: ?*jc.Region) void {
+    e.x.fp_level = 0;
+    if (!e.simd or cpu.priv.jit.run_regs == 0) return;
+    const regs: *const state.Regs = @ptrFromInt(@as(usize, @intCast(cpu.priv.jit.run_regs)));
+    if (regs.fpcr & (c.FPCR_FZ | (3 << c.FPCR_RMODE_SHIFT)) != 0 or regs.fpsr & c.FPSR_IXC == 0) return;
+    var level: u8 = if (regs.fpsr & c.FPSR_CUMULATIVE == c.FPSR_CUMULATIVE) 2 else 1;
+    const n = if (rg) |r| r.n else 1;
+    for (0..n) |m| {
+        const blk = if (rg) |r| r.block(m) else b;
+        level = @min(level, jc.fpCap(cpu, blk.pc));
+        if (level == 0) return;
+        for (ops(cpu, blk)) |o| if (writesFpEnv(o)) return;
+    }
+    e.x.fp_level = level;
+    cpu.priv.jit.fp_emit_level = level;
+}
+
+/// At the start of a member (or of a one-block module, before its loop):
+/// if it has FP ops that can rely on it, check the module's level once; on a
+/// failure flag it for `jc.fpHandBack` and hand op 0 back (nothing ran).
+pub fn fpEntry(e: *Emit, b: *const Block, o: []const Op) void {
+    e.x.fp_checked = false;
+    if (e.x.fp_level == 0) return;
+    for (o) |x| {
+        if (fpChecked(x)) break;
+    } else return;
+    const flags: u64 = if (e.x.fp_level == 2) c.FPSR_CUMULATIVE else c.FPSR_IXC;
+    e.x.fp_checked = true;
+    e.get(jc.l_x);
+    e.addr();
+    e.mem(W.i64_load, 2, gen.fpcr_off);
+    e.k64(c.FPCR_FZ | (3 << c.FPCR_RMODE_SHIFT) | (flags << 32));
+    e.op(W.i64_and);
+    e.k64(flags << 32);
+    e.op(W.i64_ne);
+    e.open(W.@"if", W.void_t);
+    fpFail(e);
+    e.handBack(0, b.pc);
+    e.close();
+}
+
+/// A failed FP guard that hands its op back (`fpEntry`, the ops of a checked
+/// member) counts against the module, so a module whose guards keep failing
+/// is compiled again one level lower, down to level 0, which keeps each op's
+/// own guard with its inline cold path.
+pub fn fpFail(e: *Emit) void {
+    e.get(jc.l_cpu);
+    e.addr();
+    e.k32(1);
+    e.mem(W.i32_store, 2, jc.jit_off + @offsetOf(jc.State, "fp_flag"));
 }
 
 pub fn beginMember(e: *Emit, o: []const Op) void {

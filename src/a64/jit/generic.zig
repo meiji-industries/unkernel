@@ -363,7 +363,7 @@ fn isNan(e: *Emit, r: u8, double: bool) void {
     e.op(if (double) W.f64_ne else 0x5c); // f32.ne
 }
 
-const fpcr_off = cm.off(ops.nzcv_slot) + 4;
+pub const fpcr_off = cm.off(ops.nzcv_slot) + 4;
 
 pub fn emit(e: *Emit, f: Fast, at: At) void {
     switch (f.kind) {
@@ -1066,6 +1066,43 @@ fn emitRangeRun(e: *Emit, first: Fast, at: At) bool {
     return true;
 }
 
+/// FADD, FSUB, FMUL, FNMUL, FDIV and FSQRT in a member behind an FP entry
+/// check (emit.zig `fpEntry`): FPCR and FPSR hold e.x.fp_level's state and
+/// nothing in the module changes them, so at level 1 a result in range
+/// raises nothing new, nor does an exact zero (a sum; a product with a zero
+/// factor; a quotient or root of a zero), and at level 2 only a NaN result
+/// (whose payload is Arm's, not wasm's) needs the interpreter. Anything else
+/// hands the op back.
+fn fpCheckedResult(e: *Emit, f: Fast, at: At, dbl: bool, t0: u32, ln: u32, lm: u32) void {
+    if (e.x.fp_level == 2) {
+        pushF(e, t0, dbl);
+        pushF(e, t0, dbl);
+        fop(e, dbl, Fo.f64_ne, Fo.f32_ne);
+    } else {
+        inRange(e, t0, dbl);
+        e.op(W.i32_eqz);
+        e.open(W.@"if", W.i32_t);
+        isZero(e, t0, dbl);
+        if (f.kind == .farith and f.op <= 1) {
+            isZero(e, ln, dbl);
+            if (f.op == 0) {
+                isZero(e, lm, dbl);
+                e.op(W.i32_or);
+            }
+            e.op(W.i32_and);
+        }
+        e.op(W.i32_eqz);
+        e.op(W.@"else");
+        e.k32(0);
+        e.close();
+    }
+    e.open(W.@"if", W.void_t);
+    jit.fpFail(e);
+    e.handBack(at.k, at.pc);
+    e.close();
+    putRes(e, f, t0);
+}
+
 /// FADD, FSUB, FMUL, FNMUL, FDIV, FSQRT, FMAX/FMIN(NM), FMADD/FMSUB/FNMADD/
 /// FNMSUB, SCVTF, UCVTF, FCVT[ZNPMA][SU], FCVT (see above): one test and branch on
 /// the hot path, the zero and IXC-clear cases behind it. Locals: t0 the
@@ -1274,12 +1311,14 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
                 else => Fo.f32_sub,
             });
             popF(e, t0, dbl);
+            if (e.x.fp_checked) return fpCheckedResult(e, f, at, dbl, t0, ln, lm);
             inRange(e, t0, dbl);
         },
         .fsqrt => {
             pushF(e, ln, dbl);
             fop(e, dbl, Fo.f64_sqrt, Fo.f32_sqrt);
             popF(e, t0, dbl);
+            if (e.x.fp_checked) return fpCheckedResult(e, f, at, dbl, t0, ln, lm);
             inRange(e, t0, dbl);
         },
         .cvtf => {
@@ -1435,6 +1474,65 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
     e.close();
 }
 
+/// fmaFused in a member behind an FP entry check (emit.zig `fpEntry`, level
+/// e.x.fp_level): lane 0 of relaxed_madd over the V registers themselves,
+/// so that a chain of multiply-adds stays in vector registers (the other
+/// lanes are cleared); only the guard reads lane 0's bits. Level 2: a NaN
+/// result goes to the interpreter; level 1: anything but a result in range
+/// or an exact zero (as in fmaFused).
+fn fmaSpeculated(e: *Emit, f: Fast, at: At) void {
+    const dbl = f.h == 1;
+    const t0 = cm.l_t;
+    const vr = cm.l_q;
+    const neg_a = (f.op & 2) != 0;
+    const neg_p = ((f.op >> 1) ^ (f.op & 1)) != 0;
+    cm.getV(e, f.n);
+    cm.getV(e, f.m);
+    cm.getV(e, f.a);
+    if (neg_a) e.vop(if (dbl) cm.S.f64x2_neg else cm.S.f32x4_neg);
+    e.vop(if (dbl)
+        (if (neg_p) cm.S.f64x2_relaxed_nmadd else cm.S.f64x2_relaxed_madd)
+    else if (neg_p) cm.S.f32x4_relaxed_nmadd else cm.S.f32x4_relaxed_madd);
+    e.vop(cm.S.v128_const);
+    for (0..16) |i| e.op(if (i < (if (dbl) @as(usize, 8) else 4)) 0xff else 0);
+    e.vop(cm.S.v128_and);
+    e.tee(vr);
+    if (e.x.fp_level == 2) {
+        // The other lanes are zero, so only lane 0 can be a NaN.
+        e.get(vr);
+        e.vop(if (dbl) cm.S.f64x2_ne else cm.S.f32x4_ne);
+        e.vop(cm.S.v128_any_true);
+    } else {
+        e.vlane(cm.S.i64x2_extract_lane, 0);
+        e.set(t0);
+        inRange(e, t0, dbl);
+        e.op(W.i32_eqz);
+        e.open(W.@"if", W.i32_t);
+        isZero(e, t0, dbl);
+        const ln = srcLocal(e, vlo(f.n), cm.l_t + 4);
+        const lm = srcLocal(e, vlo(f.m), cm.l_t + 5);
+        const la = srcLocal(e, vlo(f.a), cm.l_t + 6);
+        isZero(e, la, dbl);
+        isZero(e, ln, dbl);
+        isZero(e, lm, dbl);
+        e.op(W.i32_or);
+        e.op(W.i32_and);
+        fineProduct(e, ln, lm, dbl);
+        e.op(W.i32_or);
+        e.op(W.i32_and);
+        e.op(W.i32_eqz);
+        e.op(W.@"else");
+        e.k32(0);
+        e.close();
+    }
+    e.open(W.@"if", W.void_t);
+    jit.fpFail(e);
+    e.handBack(at.k, at.pc);
+    e.close();
+    e.get(vr);
+    cm.setV(e, f.d);
+}
+
 /// FMADD, FMSUB, FNMADD, FNMSUB where the host's relaxed multiply-adds are
 /// fused (jitcore.zig cap_fma): lane 0 of f64x2/f32x4 relaxed_madd (FMADD,
 /// FNMSUB) or relaxed_nmadd (FMSUB, FNMADD) of Vn, Vm and Va (negated for
@@ -1458,6 +1556,7 @@ fn fpFast(e: *Emit, f: Fast, at: At) void {
 /// the IXC-clear case about 3%). Locals: t0 the result, t1 "an exact
 /// zero", t4..t6 the operands on the cold path.
 fn fmaFused(e: *Emit, f: Fast, at: At) void {
+    if (e.x.fp_checked) return fmaSpeculated(e, f, at);
     const dbl = f.h == 1;
     const t0 = cm.l_t;
     const t1 = cm.l_t + 1;

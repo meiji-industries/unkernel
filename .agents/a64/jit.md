@@ -7,7 +7,8 @@ all of it holds for A64), whose hooks `jit/emit.zig` implements (`C =
 jc.Jit(@This())`). `tier.run` enters the compiled code. Built with
 `-Dkwemu-jit` (wasm64 only), which kernel/build.sh passes by default
 (`KWEMU_JIT=0` leaves it out). The emitted code depends only on the
-decoded ops, pc and cpu-relative offsets, uses MVP instructions plus
+decoded ops, pc, cpu-relative offsets and the FP level (FP entry checks,
+which its code checks on entry), uses MVP instructions plus
 memory64 and, where the host compiles it (`kw_host_jit_caps` bit 5,
 `jc.cap_simd`), fixed-width SIMD, and where its relaxed multiply-adds are
 fused (bit 6, `jc.cap_fma`, `jc.fma_ok`) `relaxed_madd`/`relaxed_nmadd`.
@@ -96,7 +97,7 @@ did not reach); the single epilogue stores the written ones. A slot (or
 NZCV) that every member overwrites before reading it, in a prefix of
 alu/bits ops that cannot leave, is not loaded (`emit.zig` prologue; not
 in v2). A hand-back before that prefix ran (a hoisted TLB check's miss
-in a self-loop preheader) then stores stale values, which is harmless
+in a self-loop preheader, a failed FP entry check) then stores stale values, which is harmless
 only because `run` restarts the block at op 0 and the prefix rewrites
 them. V registers
 go by whole register. NZCV is `i64.load32_u`/`i64.store32` at regs offset
@@ -398,6 +399,34 @@ ORs in IXC when the value changed) and call the interpreter only for a NaN
 or, with FZ set, a denormal operand. FNMUL is FMUL's path with the written
 sign flipped; the fixed-point forms scale by 2^fbits, which is exact. The slow path stores only the operands the interpreter reads
 and loads only what it writes.
+
+**FP entry checks.** A module takes an FP level from the state when it is
+compiled (`fpBegin`): 1 while FPCR has RMode nearest and FZ clear and
+FPSR holds IXC, 2 if FPSR also holds IOC, DZC, OFC and UFC, else 0; 0
+also without SIMD, in v2 modules and with a member that runs MSR FPCR or
+MSR FPSR. So a module with a level has no MSR of them, and inside one
+call of it nothing changes FPCR or clears an FPSR flag: interpreter calls
+only OR flags in, and the kernel runs only after the module returns. A member with FADD,
+FSUB, FMUL, FNMUL, FDIV, FSQRT, fused FMADD/FMSUB/FNMADD/FNMSUB (where
+`jc.fma_ok`), FADD, FSUB, FMUL, FDIV .2d or fused FMLA/FMLS (vector and
+by element, Q = 1) checks the level's FPCR and FPSR bits once where it
+starts (`fpEntry`: one load and branch; a failure hands op 0 back), and those
+ops then test only their result: at level 1 a result in range or an
+exact zero (fused FMADD also an exact cancellation, as in `fmaFused`;
+FMLA: in every lane, a zero from a zero addend and a zero factor), at
+level 2 that it is no NaN (Arm's payload); fused FMADD
+then runs on the V registers (lane 0 of `relaxed_madd`, the other lanes
+cleared). Anything else hands the op back. A run of grouped .4s ops
+(`emitFpRun`) in such a member skips its FPCR and FPSR.IXC test. Each
+failure counts against
+the module (`fpFail`, `jc.fpHandBack`); at 16 the module is freed and its
+blocks are compiled again, when hot, one level lower (`jc.fpCap`, 1024
+pcs per CPU, direct-mapped: an evicted cap lets a block start at level 2
+again), down to level 0, where every op keeps its own guard and inline
+cold path. The count never decays: a module whose checks fail rarely is
+also lowered after 16 failures in its life, which costs it the faster
+path but needs no clock or pass count. FPSR is exact at every point:
+nothing is deferred.
 
 **CRC32** (`crc.zig`; while the compiling CPU has CRC32 enabled, else a
 call that raises ILLEGAL): slicing-by-8 over `jc.CrcTab` (cpu-relative,

@@ -231,7 +231,7 @@ A host without wasm SIMD is 2-13x slower than the integer paths would be;
 it could boot with `kw.isa=-sha512` or set `OPENSSL_armcap=0` (status.md).
 
 **Tenured ring** (`ten_default` 128K ops, measured beside a 320K-op
-nursery, which is 285K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
+nursery, which is 282K now; `KW_CPU_SIZE` 9 MiB). The 64K ring, which is FIFO, could not hold one
 run's compiled set of a Bun-based program, so every run compiled again;
 non-PIE binaries reuse what the ring keeps (Where the time goes, Compiled
 code across processes). Taking the 128K ring out of a 384K-op arena (a

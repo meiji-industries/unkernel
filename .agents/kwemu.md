@@ -122,10 +122,11 @@ block is shaped is the ISA's (a64/tier.md).
   An interpreted self-loop that an interrupt ends still counts its passes
   towards the compile threshold (`loopDone`): under a stream of IPIs a hot
   loop otherwise never got compiled.
-- **Cache.** 32K block slots, 413K op slots (6.45 MiB of the 9 MiB
+- **Cache.** 32K block slots, 410K op slots (6.41 MiB of the 9 MiB
   `KW_CPU_SIZE`; the data TLBs past 1024 entries each, their fill log
-  and the reverse map take 35K, the JIT's transfer cache about 2K). The op
-  arena has a nursery (about 283K slots) where blocks are decoded and a
+  and the reverse map take 35K, the JIT's transfer cache about 2K and its
+  FP levels 0.6K). The op
+  arena has a nursery (about 282K slots) where blocks are decoded and a
   tenured ring (128K, `ten_default`) where a block's ops are copied when
   it is compiled (after its module is emitted and fits, so members cut
   from an overflowing module evict nothing; the checked entries' op
@@ -176,9 +177,11 @@ run on through `Cpu.jitLoadSplit`, `tlbCheckSplit`; A64: vector loads). A self-l
 polls `*irqp` and checks `jl` at each back edge. The result is `(jl_left
 << 8) | code`: 0..63 = handed back before op k, 64..127 = done
 (terminator retired, or a stop), 128+k = side exit at op k. The code
-depends only on pc, the ops, cpu-relative offsets and block-table
-positions, never on host addresses or generations: a revalidated block
-keeps its code, a re-decoded one frees it. Modules use MVP instructions
+depends only on pc, the ops, cpu-relative offsets, block-table
+positions and an ISA's compile-time choices that its code checks on
+entry (A64: the FP level, a64/jit.md), never on host addresses or
+generations: a revalidated block keeps its code, a re-decoded one frees
+it. Modules use MVP instructions
 plus memory64, and fixed-width SIMD only when the host offers it (and
 relaxed SIMD's fused multiply-adds only where the host found them fused),
 and wide arithmetic's `i64.mul_wide_s`/`i64.mul_wide_u` only where the
