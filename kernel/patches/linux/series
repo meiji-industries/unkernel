@@ -19,6 +19,7 @@ kthread-workqueue-restart-points-for-ARCH_TASKS_STAY.patch
 smp-let-an-arch-wait-for-a-csd-and-wake-its-waiter.patch
 sched-let-an-arch-poll-its-pending-interrupts-in-con.patch
 sched-fair-kw_fork_local-keep-a-fork-child-on-its-pa.patch
+sched-deadline-set-up-the-servers-of-a-CPU-brought-u.patch
 net-let-NET_DEVMEM-be-turned-off.patch
 netfilter-conntrack-let-the-default-hash-size-be-con.patch
 net-dummy-let-the-number-of-default-devices-be-confi.patch

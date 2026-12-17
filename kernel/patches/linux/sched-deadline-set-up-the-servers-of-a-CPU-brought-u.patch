@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Marcel <133344217+mering@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 03:28:00 +0000
+Subject: [PATCH] sched/deadline: set up the servers of a CPU brought up after
+ boot
+
+sched_init_dl_servers() sets up the fair server (and the ext server) of
+each CPU that is online when sched_init_smp() runs, and of no other:
+dl_server_start() returns early for a CPU brought up later, forever.
+Such a CPU (maxcpus=, or an arch that brings up its CPUs after boot)
+has no fair server, and with RT throttling off by default
+(sched_rt_runtime_us equal to sched_rt_period_us), one SCHED_FIFO or
+SCHED_RR task that never sleeps keeps every fair task of that CPU from
+running for as long as it runs, its per-CPU kworkers included.
+
+sched_cpu_activate() now sets up the servers of a CPU that has none yet,
+with preemption off from set_cpu_active() on, so that a real-time task
+placed on the CPU cannot keep the hotplug thread off it before its fair
+server exists: the loop body becomes sched_init_dl_servers_cpu(), which
+leaves a server that exists as it is, on a CPU brought up again with CPU
+hotplug (at boot that would be a bug: WARN_ON_ONCE), and sets up one
+that is missing. For a CPU brought up late it also starts the fair
+server if fair tasks were queued before the server existed; at boot it
+only sets the servers up, as before.
+
+A CPU whose fair server finds no deadline bandwidth left gets none, with
+a warning that says what that means and what to do; with CPU hotplug
+either server is tried again when the CPU next comes up. The ext server
+is set up either way, detached as at boot, unless its transient
+reservation does not fit either (it is left unset then, rather than set
+up without bandwidth); a BPF scheduler that is already loaded gets no
+reservation on such a CPU.
+---
+ kernel/sched/core.c     |  8 ++++
+ kernel/sched/deadline.c | 84 +++++++++++++++++++++++++++--------------
+ kernel/sched/sched.h    |  1 +
+ 3 files changed, 64 insertions(+), 29 deletions(-)
+
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -9007,7 +9007,15 @@ int sched_cpu_activate(unsigned int cpu)
+ 	 * When going up, increment the number of cores with SMT present.
+ 	 */
+ 	sched_smt_present_inc(cpu);
++	/*
++	 * A real-time task placed on the CPU once it is active must not keep
++	 * this thread off it before its fair server exists.
++	 */
++	preempt_disable();
+ 	set_cpu_active(cpu, true);
++	if (sched_smp_initialized)
++		sched_init_dl_servers_cpu(cpu, true);
++	preempt_enable();
+ 
+ 	if (sched_smp_initialized) {
+ 		sched_update_numa(cpu, true);
+diff --git a/kernel/sched/deadline.c b/kernel/sched/deadline.c
+--- a/kernel/sched/deadline.c
++++ b/kernel/sched/deadline.c
+@@ -1839,50 +1839,76 @@ void dl_server_init(struct sched_dl_entity *dl_se, struct rq *rq,
+ 	dl_se->server_pick_task = pick_task;
+ }
+ 
+-void sched_init_dl_servers(void)
++/*
++ * Also called by sched_cpu_activate() for a CPU brought up after
++ * sched_init_smp() (@late; maxcpus=, or an arch that brings up its CPUs
++ * late): without its fair server, one RT task that never sleeps would keep
++ * every fair task of that CPU from running.
++ */
++void sched_init_dl_servers_cpu(unsigned int cpu, bool late)
+ {
+-	int cpu;
+-	struct rq *rq;
++	u64 runtime =  50 * NSEC_PER_MSEC;
++	u64 period = 1000 * NSEC_PER_MSEC;
++	struct rq *rq = cpu_rq(cpu);
+ 	struct sched_dl_entity *dl_se;
+ 
+-	for_each_online_cpu(cpu) {
+-		u64 runtime =  50 * NSEC_PER_MSEC;
+-		u64 period = 1000 * NSEC_PER_MSEC;
+-
+-		rq = cpu_rq(cpu);
+-
+-		guard(rq_lock_irq)(rq);
+-		update_rq_clock(rq);
+-
+-		dl_se = &rq->fair_server;
+-
+-		WARN_ON(dl_server(dl_se));
++	guard(rq_lock_irq)(rq);
++	update_rq_clock(rq);
+ 
+-		dl_server_apply_params(dl_se, runtime, period, 1);
++	dl_se = &rq->fair_server;
+ 
++	if (dl_server(dl_se)) {
++		/* A CPU brought up again (CPU hotplug) keeps its fair server. */
++		WARN_ON_ONCE(!late);
++	} else if (dl_server_apply_params(dl_se, runtime, period, 1)) {
++		printk_deferred(KERN_WARNING
++				"sched: CPU %u: no deadline bandwidth for its fair server, so a real-time task that never sleeps can starve its fair tasks; leave 5%% of a CPU free (SCHED_DEADLINE, sched_rt_runtime_us) when it comes up\n",
++				cpu);
++	} else {
+ 		dl_se->dl_server = 1;
+ 		dl_se->dl_defer = 1;
+ 		setup_new_dl_entity(dl_se);
++		/* Fair tasks queued before it existed did not start it. */
++		if (late && rq->cfs.h_nr_queued)
++			dl_server_start(dl_se);
++	}
+ 
+ #ifdef CONFIG_SCHED_CLASS_EXT
+-		dl_se = &rq->ext_server;
++	dl_se = &rq->ext_server;
+ 
+-		WARN_ON(dl_server(dl_se));
++	/* And its ext server. */
++	if (dl_server(dl_se)) {
++		WARN_ON_ONCE(!late);
++		return;
++	}
+ 
+-		dl_server_apply_params(dl_se, runtime, period, 1);
++	/*
++	 * No room for its transient reservation: left unset rather than set
++	 * up without bandwidth.
++	 */
++	if (dl_server_apply_params(dl_se, runtime, period, 1))
++		return;
+ 
+-		dl_se->dl_server = 1;
+-		dl_se->dl_defer = 1;
+-		setup_new_dl_entity(dl_se);
++	dl_se->dl_server = 1;
++	dl_se->dl_defer = 1;
++	setup_new_dl_entity(dl_se);
+ 
+-		/*
+-		 * No BPF scheduler is loaded at boot, so the ext_server has no
+-		 * tasks to protect. Detach its bandwidth reservation, it will
+-		 * be attached when a BPF scheduler is loaded.
+-		 */
+-		dl_server_detach_bw(dl_se);
++	/*
++	 * No BPF scheduler is loaded at boot, so the ext_server has no
++	 * tasks to protect. Detach its bandwidth reservation, it will
++	 * be attached when a BPF scheduler is loaded. (A CPU brought up
++	 * late while one is loaded gets this boot-time state too.)
++	 */
++	dl_server_detach_bw(dl_se);
+ #endif
+-	}
++}
++
++void sched_init_dl_servers(void)
++{
++	int cpu;
++
++	for_each_online_cpu(cpu)
++		sched_init_dl_servers_cpu(cpu, false);
+ }
+ 
+ void __dl_server_attach_root(struct sched_dl_entity *dl_se, struct rq *rq)
+diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
+--- a/kernel/sched/sched.h
++++ b/kernel/sched/sched.h
+@@ -415,6 +415,7 @@ extern void dl_server_stop(struct sched_dl_entity *dl_se);
+ extern void dl_server_init(struct sched_dl_entity *dl_se, struct rq *rq,
+ 		    dl_server_pick_f pick_task);
+ extern void sched_init_dl_servers(void);
++extern void sched_init_dl_servers_cpu(unsigned int cpu, bool late);
+ 
+ extern void fair_server_init(struct rq *rq);
+ extern void ext_server_init(struct rq *rq);
