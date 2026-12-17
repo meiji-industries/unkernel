@@ -1,0 +1,111 @@
+{
+  "upstreamRepo": "pithings/unkernel",
+  "upstreamBase": "d972500",
+  "branch": "meiji/live",
+  "updatedAt": "2026-12-16",
+  "environment": {
+    "machine": "Apple M5 Pro",
+    "os": "Darwin 25.6.0 arm64",
+    "node": "v26.7.0",
+    "chrome": "159.0.8154.59",
+    "guest": "meiji-live.erofs (meiji-sampler, 44.1 kHz, Samples128, 10 ms AudioWorklet target)"
+  },
+  "entries": [
+    {
+      "pr": 368,
+      "title": "kernel, js: lower kwsnd latency with half-period ticks, 384-frame min buffer, and sub-16 ms WASI shortWait",
+      "author": "adammeghji",
+      "headSha": "bd6657646f",
+      "localCommits": ["f98c665", "bd66576"],
+      "touches": ["kernel", "js"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Base Meiji low-latency audio PR: half-period kwsnd ticks (1-10 ms), 384-frame min buffer (fixes 64f 8 kHz collapse and 512f double-period XRUNs), widened WASI shortWait."
+    },
+    {
+      "pr": 361,
+      "title": "kernel: kwvsock: run the send and receive work on SCHED_FIFO threads",
+      "author": "mering",
+      "headSha": "e799723f80",
+      "localCommits": ["2f2fd4d"],
+      "touches": ["kernel"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Cut busy-load vsock RTT p50/p95/p99/max from 0.26/4.40/4.97/5.47 ms to 0.16/3.05/3.29/3.39 ms (-31% to -38%) with 0 Chrome 4-CPU XRUNs."
+    },
+    {
+      "pr": 362,
+      "title": "js: worker mode: let the owner end CPU 0's user code after it writes to the shared transport",
+      "author": "mering",
+      "headSha": "b45174acbc",
+      "localCommits": [],
+      "touches": ["js"],
+      "decision": "DROP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "No improvement over #361 across two runs (vsockRtt p95 3.22 ms vs 3.05 ms), slightly higher Chrome 2-CPU xruns (3 vs 1-2) and extra CPU 0 kernel exits."
+    },
+    {
+      "pr": 363,
+      "title": "kernel: end a user slice when the CPU's timer expires",
+      "author": "mering",
+      "headSha": "030228446b",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "DROP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Improved synthetic timer lateness (p50 228->58 us) but caused reproducible Chrome /live polyphonic stress regressions on two passes (cpus=4 xruns 0->19-20, cpus=2 xruns 1-2->29-34, lat128 underruns 0-2->7-9)."
+    },
+    {
+      "pr": 358,
+      "title": "kwemu JIT: check FPCR and FPSR once per member instead of per FP op",
+      "author": "mering",
+      "headSha": "aece4331d1",
+      "localCommits": ["f190cd7"],
+      "touches": ["kwemu"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Huge DSP headroom win: 8-voice sampler+biquad DSP 104.41->81.48 ms (-22.0%), 80 MiB vec scan 86.73->64.28 ms (-25.9%), busy timer p50/p95 228/396->141/262 us (-34% to -38%), Chrome 2-CPU xruns 2->1 / ur 1->0."
+    },
+    {
+      "pr": 354,
+      "title": "kwemu JIT: keep scalar FP arithmetic in the V registers",
+      "author": "mering",
+      "headSha": "860c72b044",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "DROP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Conflicts directly with #358's member-level fpCheckedResult path in src/a64/jit/generic.zig; skipped to avoid carrying a custom JIT merge fork."
+    },
+    {
+      "pr": 355,
+      "title": "kwemu JIT: let vector loads that miss the data TLB in their page fill it and run on",
+      "author": "mering",
+      "headSha": "ba3ac13784",
+      "localCommits": ["9e3a89d"],
+      "touches": ["kwemu"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Stacked cleanly on #358: DSP 81.48->79.34 ms (-2.6%), 80 MiB vec scan 64.28->61.25 ms (-4.7%), timer p99 352->258 us, vsockRtt p50/p95 0.23/3.29->0.09/2.72 ms, Chrome 0 underruns."
+    },
+    {
+      "pr": 359,
+      "title": "kernel: give CPUs brought up after boot their fair server",
+      "author": "mering",
+      "headSha": "e865ffc8e7",
+      "localCommits": ["8501eab"],
+      "touches": ["kernel"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-16",
+      "summary": "Linux 7.3 SMP correctness fix ensuring secondary CPUs (CPU 1..N) get DL fair servers so SCHED_FIFO tasks cannot starve SCHED_OTHER tasks; zero overhead and best overall Chrome latency (16.4 ms key->worklet / 43.4 ms est. DAC, 0 underruns, 0 4-CPU XRUNs)."
+    }
+  ]
+}
