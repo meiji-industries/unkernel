@@ -10,10 +10,12 @@
 //! once), and on a miss hand the op back BEFORE it executes (no register,
 //! no writeback, no store done): faults, page straddles (also an access
 //! that wraps past 2^64), stores into pages holding decoded code
-//! (code_flag), and an LDP/STP Q whose 32 bytes cross a page end all go
-//! back to the interpreter, which keeps them exact; but a load into a V
-//! register that crosses a page end takes `e.tlbCheckSplit`, which reads
-//! it through Cpu.jitLoadSplit and runs on (a64/jit.md, Memory). Past the
+//! (code_flag), and an STP Q whose 32 bytes cross a page end all go back
+//! to the interpreter, which keeps them exact; but a load into V registers
+//! (LDP Q too) takes `e.tlbCheckSplit`, which on a miss reads it through
+//! Cpu.jitLoadSplit and runs on unless it faults, except a literal within
+//! its page and a load from a base computed from constants (`vCheck`,
+//! `planMember`; a64/jit.md, Memory). Past the
 //! check nothing can fail, so the reference's order of register writes (writeback, then
 //! Rt, then Rt2) matters only where registers coincide: a writeback whose
 //! base is also a loaded register is dropped, Rt2 is written after Rt.

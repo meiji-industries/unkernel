@@ -1077,17 +1077,22 @@ pub const Cpu = extern struct {
     }
 
     /// A load in compiled code missed the data TLB (jitcore `tlbCheckSplit`).
-    /// If its `size` bytes at va cross a page end and both pages are
-    /// readable, copy them to priv.split and return its address: compiled
-    /// code loads from there and runs on. Else return 0 (an in-page miss
-    /// or a fault): compiled code hands the op back, as on any miss.
-    /// Called through env.table (type 0); `x` is unused.
+    /// Within one page: fill the read TLB as the interpreter's load would and
+    /// return the host address of va. If its `size` bytes at va cross a page
+    /// end and both pages are readable: copy them to priv.split and return
+    /// its address. Compiled code loads from there and runs on. A fault
+    /// returns 0: compiled code hands the op back, and the interpreter raises
+    /// it. Called through env.table (type 0); `x` is unused.
     pub fn jitLoadSplit(x: u64, cpu: u64, va: u64, size: u64) callconv(.c) u64 {
         _ = x;
         const self: *Cpu = @ptrFromInt(@as(usize, @intCast(cpu)));
         const second = (va | page_mask) +% 1;
         const n0 = second -% va; // wraps for an access that crosses 2^64
-        if (n0 >= size) return 0;
+        if (n0 >= size) {
+            const host = self.readHost(va) catch return 0;
+            if (stats_on and jc.enabled) self.priv.stats.jit.hb[jc.Cx.base + jc.Cx.fill] += 1;
+            return host;
+        }
         const b0 = self.readHost(va) catch return 0;
         const b1 = self.readHost(second) catch return 0;
         const buf: [*]u8 = @ptrCast(&self.priv.split);

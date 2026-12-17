@@ -442,8 +442,8 @@ pub const Machine = struct {
         m.print("\n", .{});
         // JitStats: insns, handbacks, hb[192] (jc.Cx from 160), hb_gen[40], jx[64] (jc.Jx)
         const j = st[11 + 192 ..];
-        m.print("[kwemu-jx] entries={d} handbacks={d} region_hops={d} chained={d} chain_left={d} v2_xfer={d}\n", .{
-            j[2 + 192 + 40 + 0], j[2 + 192 + 40 + 1], j[2 + 192 + 40 + 15], j[2 + 160], j[2 + 161], j[2 + 162],
+        m.print("[kwemu-jx] entries={d} handbacks={d} region_hops={d} chained={d} chain_left={d} v2_xfer={d} split={d} fill={d}\n", .{
+            j[2 + 192 + 40 + 0], j[2 + 192 + 40 + 1], j[2 + 192 + 40 + 15], j[2 + 160], j[2 + 161], j[2 + 162], j[2 + 163], j[2 + 164],
         });
     }
 

@@ -1296,6 +1296,57 @@ test "a64 jit: vector loads across a page end run on in compiled code, a fault s
     }
 }
 
+test "a64 jit: vector loads that miss the data TLB in their page fill it and run on, a fault still hands back" {
+    // Each load on a page of its own, so that each misses the flushed TLB.
+    const words = [_]u32{
+        0x3dc0_00a0, // ldr q0, [x5]
+        0xad40_08c1, // ldp q1, q2, [x6]
+        0xfd40_00e3, // ldr d3, [x7]
+        0x4c40_a164, // ld1 {v4.16b, v5.16b}, [x11]
+        0x7d40_0128, // ldr h8, [x9]
+        0x3d40_0149, // ldr b9, [x10]
+        0x4d40_c186, // ld1r {v6.16b}, [x12]
+        svc,
+    };
+    const addrs = [_]u64{ 0x40100, 0x41200, 0x42308, 0x43100, 0x44402, 0x45fff, 0x46010 };
+    // Every page mapped: no hand-back, and each page is in the read TLB
+    // afterwards. The fourth page (LD1's) unmapped: the first three loads
+    // run on, LD1 faults as in the reference.
+    for ([_]bool{ true, false }) |all_mapped| {
+        var ms = [2]Machine{ try Machine.init(t.allocator), try Machine.init(t.allocator) };
+        defer for (&ms) |*m| m.deinit();
+        for (&ms) |*m| {
+            m.mapData(0x40000, 3);
+            if (all_mapped) m.mapData(0x43000, 1);
+            m.mapData(0x44000, 3);
+            for (0..7 * 4096) |i| {
+                if (all_mapped or i / 4096 != 3) m.at(0x40000 + i)[0] = @truncate(i *% 7 +% 3);
+            }
+            for ([_]u5{ 5, 6, 7, 11, 9, 10, 12 }, addrs) |r, a| m.regs.x[r] = a;
+            m.code(0x10000, &words);
+        }
+        for (0..3) |_| {
+            for (&ms) |*m| {
+                m.regs.pc = 0x10000;
+                m.cpu.flushAll();
+            }
+            const et = ms[0].run(100);
+            const er = ms[1].runRef(100);
+            try t.expectEqual(er, et);
+            try t.expectEqual(@as(u32, if (all_mapped) mach.EV_SYSCALL else mach.EV_FAULT), et);
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].cpu.ev), std.mem.asBytes(&ms[1].cpu.ev)));
+            try t.expect(std.mem.eql(u8, std.mem.asBytes(&ms[0].regs), std.mem.asBytes(&ms[1].regs)));
+            try t.expectEqual(ms[1].cpu.icount, ms[0].cpu.icount);
+            if (all_mapped) for (addrs) |a| try t.expect(ms[0].cpu.readFast(a, 1) != null);
+        }
+        if (jc.enabled and jc.table_ok) {
+            const st = jitStats(&ms[0]);
+            try t.expect(st.entries >= 1);
+            if (all_mapped) try t.expectEqual(@as(u64, 0), st.handbacks) else try t.expect(st.handbacks >= 1);
+        }
+    }
+}
+
 test "a64 jit: checkedEntry stop must not inherit previous member's pending AES state" {
     if (!jc.enabled or !jc.simd_ok) return error.SkipZigTest;
 

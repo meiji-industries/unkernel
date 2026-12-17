@@ -890,6 +890,8 @@ pub const Cx = struct {
     pub const v2_xfer = 2;
     /// Loads that crossed a page end and ran on (`tlbCheckSplit`).
     pub const split = 3;
+    /// Loads that missed the data TLB within a page and ran on (`Cpu.jitLoadSplit`).
+    pub const fill = 4;
 };
 
 /// Most bytes of one access through `tlbCheckSplit` (Cpu.jitLoadSplit's
@@ -1547,13 +1549,14 @@ pub fn Jit(comptime I: type) type {
             }
 
             /// `tlbCheck` for a load of `size` bytes (at most `split_max`)
-            /// that may cross a page end: on a miss, Cpu.jitLoadSplit copies
-            /// a straddling access's bytes from both pages and the code loads
-            /// them from its buffer and runs on; an in-page miss or a fault
-            /// still hands op k back. Without env.table, plain `tlbCheck`.
+            /// that runs on after a miss: Cpu.jitLoadSplit fills the TLB and
+            /// returns the host address, or copies a straddling access's
+            /// bytes from both pages to its buffer, and the code loads from
+            /// there; a fault still hands op k back. Without env.table, plain
+            /// `tlbCheck`.
             pub fn tlbCheckSplit(e: *Emit, k: usize, pc: u64, size: u64) void {
                 std.debug.assert(size <= split_max);
-                if (!e.table or size < 2) return e.tlbCheck(k, pc, tlb_r_off, size);
+                if (!e.table) return e.tlbCheck(k, pc, tlb_r_off, size);
                 e.get(l_cpu);
                 e.get(I.l_va);
                 e.k64(8);
@@ -1565,8 +1568,10 @@ pub fn Jit(comptime I: type) type {
                 e.addr();
                 e.mem(W.i64_load, 3, tlb_r_off); // tag
                 e.get(I.l_va);
-                e.k64(size - 1);
-                e.op(W.i64_add);
+                if (size > 1) {
+                    e.k64(size - 1);
+                    e.op(W.i64_add);
+                }
                 e.k64(12);
                 e.op(W.i64_shr_u);
                 e.op(W.i64_ne);
