@@ -113,9 +113,9 @@ syscall restarts; a vfork child only once it has exec'd or exited,
 which its parent waits for where it cannot park), kernel threads at
 their kw_park_point(), kwparkd last. On SMP, between the two phases,
 work under way finishes first: kwparkd waits up to HZ/2 for every
-workqueue worker to be idle, so that a worker in the middle of an item
-(a netns teardown's cleanup_net()) is not left waiting for kernel
-threads that have parked.
+workqueue worker and kthread_worker to be idle, so that a worker in the
+middle of an item (a netns teardown's cleanup_net()) is not left
+waiting for kernel threads that have parked.
 At the consistent point (every task parked, every other CPU
 checked in at idle) the host gets wasm_snapshot_point() and copies the
 memory, optionally after drop_caches(). Every task then resumes on a
@@ -192,7 +192,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/include/asm/futex.h            |   70 ++
  arch/wasm/include/asm/hwcap.h            |   25 +
  arch/wasm/include/asm/io.h               |   23 +
- arch/wasm/include/asm/irq.h              |   62 ++
+ arch/wasm/include/asm/irq.h              |   62 +
  arch/wasm/include/asm/irq_work.h         |   15 +
  arch/wasm/include/asm/irqflags.h         |   98 ++
  arch/wasm/include/asm/kw_emu.h           |  252 +++++
@@ -250,7 +250,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/irq.c                   |  387 +++++++
  arch/wasm/kernel/irqflags.c              |   10 +
  arch/wasm/kernel/kwemu_stub.c            |   51 +
- arch/wasm/kernel/park.c                  | 1277 ++++++++++++++++++++++
+ arch/wasm/kernel/park.c                  | 1314 ++++++++++++++++++++++
  arch/wasm/kernel/process.c               |  529 +++++++++
  arch/wasm/kernel/prof.c                  |  314 ++++++
  arch/wasm/kernel/ptrace.c                |  264 +++++
@@ -263,7 +263,7 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/kernel/sys.c                   |   27 +
  arch/wasm/kernel/syscall_table.c         |   24 +
  arch/wasm/kernel/time.c                  |  126 +++
- arch/wasm/kernel/traps.c                 |  248 +++++
+ arch/wasm/kernel/traps.c                 |  248 ++++
  arch/wasm/kernel/vmlinux.lds.S           |  110 ++
  arch/wasm/kernel/wait.c                  |  268 +++++
  arch/wasm/kernel/wasi.c                  |  382 +++++++
@@ -271,15 +271,15 @@ Signed-off-by: Pooya Parsa <pooya@pi0.io>
  arch/wasm/lib/delay.c                    |   20 +
  arch/wasm/lib/multi3.c                   |   25 +
  arch/wasm/mm/Makefile                    |    6 +
- arch/wasm/mm/fault.c                     |  367 +++++++
+ arch/wasm/mm/fault.c                     |  367 ++++++
  arch/wasm/mm/init.c                      |   47 +
  arch/wasm/mm/sigpage.c                   |   63 ++
  arch/wasm/mm/tlb.c                       |  397 +++++++
  drivers/tty/hvc/Kconfig                  |   18 +
  drivers/tty/hvc/Makefile                 |    1 +
- drivers/tty/hvc/hvc_wasm.c               |  183 ++++
+ drivers/tty/hvc/hvc_wasm.c               |  183 +++
  scripts/Makefile.clang                   |    1 +
- 106 files changed, 10878 insertions(+)
+ 106 files changed, 10915 insertions(+)
  create mode 100644 arch/wasm/Kbuild
  create mode 100644 arch/wasm/Kconfig
  create mode 100644 arch/wasm/Kconfig.debug
@@ -6102,7 +6102,7 @@ diff --git a/arch/wasm/kernel/park.c b/arch/wasm/kernel/park.c
 new file mode 100644
 --- /dev/null
 +++ b/arch/wasm/kernel/park.c
-@@ -0,0 +1,1277 @@
+@@ -0,0 +1,1314 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Parking: bring every task to a point where all of its state is in guest
@@ -6623,13 +6623,49 @@ new file mode 100644
 +}
 +
 +/*
++ * A kthread_worker that runs, is about to, or has an item under way or
++ * queued (kwvsock's, for one). A worker being destroyed may be freed
++ * meanwhile, and a new one may not have its data yet; freed memory stays
++ * mapped here (flat vmalloc), so a stale read at worst makes the settling
++ * wait longer, never past its limit.
++ */
++static bool kw_park_worker_busy(struct task_struct *t)
++{
++	struct kthread_worker *worker;
++
++	if (!(t->flags & PF_KTHREAD) || (t->flags & PF_EXITING) ||
++	    kthread_func(t) != kthread_worker_fn)
++		return false;
++	worker = kthread_probe_data(t);
++	if (!worker)
++		return task_is_running(t);
++	/*
++	 * A queued item counts: every kthread_worker can run in this phase
++	 * (only user tasks are parked, and nothing here freezes or parks a
++	 * worker), so it will take it. The worker takes an item off the list
++	 * and records it under its lock, on its CPU: read the list, then
++	 * whether it is on its CPU, then the item. Without the lock this is
++	 * best effort; a worker missed here can fail the phase below, which
++	 * names it.
++	 */
++	if (!list_empty_careful(&worker->work_list))
++		return true;
++	smp_rmb();
++	if (task_is_running(t) || READ_ONCE(t->on_cpu))
++		return true;
++	smp_rmb();
++	return READ_ONCE(worker->current_work) != NULL;
++}
++
++/*
 + * SMP: with the user tasks parked and every kernel thread still running,
-+ * let work that is under way finish. A workqueue worker in the middle of
-+ * an item may wait for other kernel threads: a netns teardown's
-+ * cleanup_net() waits for grace periods, the expedited grace-period
-+ * worker and other work items. Once those have parked it never gets back
-+ * to its park point. An idle worker sleeps in TASK_IDLE; wait until every
-+ * worker is idle, at most HZ/2 and never past the cycle's deadline.
++ * let work that is under way finish. A workqueue worker or a kthread_worker
++ * in the middle of an item may wait for other kernel threads: a netns
++ * teardown's cleanup_net() waits for grace periods, the expedited
++ * grace-period worker and other work items. Once those have parked it never
++ * gets back to its park point. An idle workqueue worker sleeps in TASK_IDLE,
++ * an idle kthread_worker sleeps with no item under way or queued; wait until
++ * every worker is idle, at most HZ/2 and never past the cycle's deadline.
 + */
 +static int kw_park_settle_work(unsigned long deadline)
 +{
@@ -6643,8 +6679,9 @@ new file mode 100644
 +
 +		rcu_read_lock();
 +		for_each_process_thread(g, t) {
-+			if ((t->flags & PF_WQ_WORKER) &&
-+			    !(READ_ONCE(t->__state) & TASK_NOLOAD)) {
++			if (((t->flags & PF_WQ_WORKER) &&
++			     !(READ_ONCE(t->__state) & TASK_NOLOAD)) ||
++			    kw_park_worker_busy(t)) {
 +				busy = true;
 +				break;
 +			}

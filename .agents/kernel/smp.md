@@ -415,8 +415,8 @@ So:
 - **kwnet**: NAPI runs on CPU 0 (its interrupt). Another CPU's frames wait
   in a queue that a work item on CPU 0 sends, and `ndo_open` raises IRQ 2
   on CPU 0 instead of looking itself.
-- **kwvsock**: its work items run on CPU 0; another CPU's packets wait in
-  `tx_queue`.
+- **kwvsock**: its two worker threads run on CPU 0; another CPU's packets
+  wait in `tx_queue`.
 - **kwblk**: blk-mq calls `->queue_rq()` on the submitting CPU in atomic
   context. A request started on another CPU waits in `kwblk_pending` and
   raises IRQ 3 on CPU 0, whose handler submits the waiting ones in order

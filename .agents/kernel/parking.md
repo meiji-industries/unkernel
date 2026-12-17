@@ -20,7 +20,7 @@ kernel (SMP, below).
   restore the MADV_WIPEONFORK ranges it wiped, below).
 - **Phases**: user tasks first (`kw_park_users`), while kernel threads still
   run, so a user task in a D-state wait for a journal commit or writeback
-  finishes it; on SMP, until busy workqueue workers are idle (Settling,
+  finishes it; on SMP, until busy workers are idle (Settling,
   below); then kernel threads (`kw_park_kthreads`); then kwparkd parks
   itself and sets `kw_park_final`. A task that has not parked after 2 s
   (stopped or traced, in a D-state sleep, a kernel thread without a park
@@ -267,7 +267,9 @@ CPUs).
   migration, cpuhp and ksoftirqd are smpboot threads.
 - **Settling** (`kw_park_settle_work()`): between the user and the
   kernel-thread phases kwparkd waits, at most HZ/2, until every workqueue
-  worker is idle (sleeping in `TASK_IDLE`). A worker in the middle of an
+  worker is idle (sleeping in `TASK_IDLE`) and every kthread_worker sleeps
+  with no item under way or queued (kwvsock's, the expedited grace-period
+  workers). A worker in the middle of an
   item may wait for other kernel threads, and once they have parked it
   never reaches its park point: a netns teardown's `cleanup_net()` waits
   for grace periods, the expedited grace-period worker and other work
