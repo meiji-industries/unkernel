@@ -1,0 +1,111 @@
+{
+  "upstreamRepo": "pithings/unkernel",
+  "upstreamBase": "d0f920f",
+  "branch": "meiji/live",
+  "updatedAt": "2026-12-22",
+  "environment": {
+    "machine": "Apple M5 Pro",
+    "os": "Darwin 25.6.0 arm64",
+    "node": "v26.7.0",
+    "chrome": "159.0.8154.59",
+    "guest": "meiji-live.erofs (meiji-sampler, 44.1 kHz, Samples128, 10 ms AudioWorklet target)"
+  },
+  "entries": [
+    {
+      "pr": 368,
+      "title": "kernel, js: lower kwsnd latency with half-period ticks, 384-frame min buffer, and sub-16 ms WASI shortWait",
+      "author": "adammeghji",
+      "headSha": "bd6657646f",
+      "localCommits": ["3ee12b4", "396fd72"],
+      "touches": ["kernel", "js"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-22",
+      "summary": "Base Meiji low-latency audio PR: half-period kwsnd ticks (1-10 ms), 384-frame min buffer, widened WASI shortWait. Applies cleanly on d0f920f."
+    },
+    {
+      "pr": 361,
+      "title": "kernel: kwvsock: run the send and receive work on SCHED_FIFO threads",
+      "author": "mering",
+      "headSha": "b7aa8f192f",
+      "localCommits": ["3bb912b"],
+      "touches": ["kernel"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-22",
+      "summary": "Updated to b7aa8f192f (rebased upstream onto #408/#417); applies cleanly on d0f920f + #368. Busy-load vsock RTT p50=0.07 ms, p95=3.04 ms."
+    },
+    {
+      "pr": 358,
+      "title": "kwemu JIT: check FPCR and FPSR once per member instead of per FP op",
+      "author": "mering",
+      "headSha": "57b8f28",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Integrated upstream via #377 (commits 57b8f28, 2531adc) on top of #371; folded into upstreamBase d0f920f. Combined DSP speedup reached 55.19 ms (-48.3% vs #368 baseline)."
+    },
+    {
+      "pr": 355,
+      "title": "kwemu JIT: let vector loads that miss the data TLB in their page fill it and run on",
+      "author": "mering",
+      "headSha": "d3f4797",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Integrated upstream via #377 (commit d3f4797); folded into upstreamBase d0f920f."
+    },
+    {
+      "pr": 359,
+      "title": "kernel: give CPUs brought up after boot their fair server",
+      "author": "mering",
+      "headSha": "3e0f3ce",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Merged upstream as 3e0f3ce; folded into upstreamBase d0f920f."
+    },
+    {
+      "pr": 354,
+      "title": "kwemu JIT: keep scalar FP arithmetic in the V registers",
+      "author": "mering",
+      "headSha": "580e63d",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Previously dropped due to generic.zig conflict with #358; resolved and integrated upstream via #371 (580e63d) + #377, folded into d0f920f."
+    },
+    {
+      "pr": 362,
+      "title": "js: worker mode: let the owner end CPU 0's user code after it writes to the shared transport",
+      "author": "mering",
+      "headSha": "d5006d3",
+      "localCommits": [],
+      "touches": ["js"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Previously dropped on d972500; now merged upstream as d5006d3 and kept as part of upstreamBase d0f920f."
+    },
+    {
+      "pr": 363,
+      "title": "kernel: end a user slice when the CPU's timer expires",
+      "author": "mering",
+      "headSha": "606934d",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Merged upstream as 606934d; kept as part of d0f920f. Cuts busy 2 ms timer p50/p95/p99/max to 53/56/148/381 us (max -93.6%), and same-session Chrome control test against 7a063f7 confirmed no regression."
+    }
+  ]
+}
