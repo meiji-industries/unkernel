@@ -344,6 +344,18 @@ lives in virtio_transport.c, so kwvsock has its own).
   pages (GFP_NOWAIT, or linear skbs only, stall under pressure); a failed
   allocation leaves the packet with the host and retries 10 ms later; the
   small allocations of `virtio_transport_recv_pkt()` run with PF_MEMALLOC.
+- Receiving, and sending what waits in the queue, run as the items of two
+  `kthread_worker`s of their own (`kwvsock-rx`, `kwvsock-tx`; on SMP
+  `kwvsock-rx/0`, `kwvsock-tx/0`), `SCHED_FIFO` at priority 50
+  (`sched_set_fifo()`, as threaded interrupt handlers): they preempt the
+  default policy's tasks and real-time tasks below 50, and those wait while
+  they run, also tasks at 50 that wake meanwhile. A `SCHED_FIFO` task at
+  50 or above, or a `SCHED_RR` task above 50, that never sleeps on their
+  CPU stops vsock traffic until it sleeps (`chrt` on the two threads
+  changes their priority). A stream that never pauses keeps the fair tasks
+  of that CPU to the fair server's 5 %. Two threads, so that a queued send
+  does not wait while the receive work sleeps (`lock_sock()`); between
+  batches each yields to the other.
 - After a snapshot restore it resets connections (parking.md).
 - kw_defconfig: VSOCKETS, VSOCKETS_DIAG (`ss --vsock`), KWVSOCK, not
   VSOCKETS_LOOPBACK.
