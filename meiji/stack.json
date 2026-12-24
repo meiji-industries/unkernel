@@ -1,0 +1,111 @@
+{
+  "upstreamRepo": "pithings/unkernel",
+  "upstreamBase": "5c62e13",
+  "branch": "meiji/live",
+  "updatedAt": "2026-12-24",
+  "environment": {
+    "machine": "Apple M5 Pro",
+    "os": "Darwin 25.6.0 arm64",
+    "node": "v26.7.0",
+    "chrome": "159.0.8154.59",
+    "guest": "meiji-live.erofs (meiji-sampler, 44.1 kHz, Samples128, 10 ms AudioWorklet target)"
+  },
+  "entries": [
+    {
+      "pr": 368,
+      "title": "kernel, js: lower kwsnd latency with half-period ticks, 384-frame min buffer, and sub-16 ms WASI shortWait",
+      "author": "adammeghji",
+      "headSha": "bd6657646f",
+      "localCommits": ["023e236", "4cc622c"],
+      "touches": ["kernel", "js"],
+      "decision": "KEEP",
+      "upstreamState": "OPEN",
+      "testedAt": "2026-12-24",
+      "summary": "Sole remaining carried PR above upstream/main (5c62e13, Linux v7.4): half-period kwsnd ticks (1-10 ms), 384-frame min buffer, widened WASI shortWait. Applies cleanly on Linux v7.4."
+    },
+    {
+      "pr": 361,
+      "title": "kernel: kwvsock: run the send and receive work on SCHED_FIFO threads",
+      "author": "mering",
+      "headSha": "f84ec89",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-24",
+      "summary": "Merged upstream as f84ec89 + 0f20c07 (SMP-only SCHED_FIFO so UP stays fast); folded into upstreamBase 5c62e13."
+    },
+    {
+      "pr": 358,
+      "title": "kwemu JIT: check FPCR and FPSR once per member instead of per FP op",
+      "author": "mering",
+      "headSha": "57b8f28",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Integrated upstream via #377 (commits 57b8f28, 2531adc) on top of #371; folded into upstreamBase."
+    },
+    {
+      "pr": 355,
+      "title": "kwemu JIT: let vector loads that miss the data TLB in their page fill it and run on",
+      "author": "mering",
+      "headSha": "d3f4797",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Integrated upstream via #377 (commit d3f4797); folded into upstreamBase."
+    },
+    {
+      "pr": 359,
+      "title": "kernel: give CPUs brought up after boot their fair server",
+      "author": "mering",
+      "headSha": "3e0f3ce",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Merged upstream as 3e0f3ce; folded into upstreamBase."
+    },
+    {
+      "pr": 354,
+      "title": "kwemu JIT: keep scalar FP arithmetic in the V registers",
+      "author": "mering",
+      "headSha": "580e63d",
+      "localCommits": [],
+      "touches": ["kwemu"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Conflict with #358 resolved upstream via #371 (580e63d) + #377; folded into upstreamBase."
+    },
+    {
+      "pr": 362,
+      "title": "js: worker mode: let the owner end CPU 0's user code after it writes to the shared transport",
+      "author": "mering",
+      "headSha": "d5006d3",
+      "localCommits": [],
+      "touches": ["js"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Merged upstream as d5006d3; folded into upstreamBase."
+    },
+    {
+      "pr": 363,
+      "title": "kernel: end a user slice when the CPU's timer expires",
+      "author": "mering",
+      "headSha": "606934d",
+      "localCommits": [],
+      "touches": ["kernel"],
+      "decision": "UPSTREAMED",
+      "upstreamState": "MERGED",
+      "testedAt": "2026-12-22",
+      "summary": "Merged upstream as 606934d; folded into upstreamBase."
+    }
+  ]
+}
