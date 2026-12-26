@@ -5,9 +5,9 @@
 // /dev/snd/pcmC0D0c) with the raw ioctls, as arecord -D hw:0,0 does, for
 // the SDK's capture tests (test/api.test.ts). Static, no alsa-lib.
 //
-//   kwrec RATE CHANNELS s16|u8 FRAMES FILE|-
+//   kwrec RATE CHANNELS s16|u8 FRAMES FILE|- [PERIOD [PERIODS]]
 //
-// Sets up the PCM (interleaved, periods of 16 ms, four of them), reads FRAMES frames with
+// Sets up the PCM (interleaved, default periods of 16 ms, four of them), reads FRAMES frames with
 // blocking READI_FRAMES (the stream starts with the first read), writes
 // the raw samples to FILE (- for stdout) and prints, on stderr,
 // "kwrec: N frames, X overrun(s)". An overrun (EPIPE) is recovered with
@@ -64,14 +64,16 @@ int main(int argc, char **argv)
 	unsigned long overruns = 0, got = 0;
 	int pver = SNDRV_PCM_VERSION;
 
-	if (argc != 6 || (strcmp(argv[3], "s16") && strcmp(argv[3], "u8"))) {
-		fprintf(stderr, "usage: kwrec RATE CHANNELS s16|u8 FRAMES FILE|-\n");
+	if (argc < 6 || argc > 8 || (strcmp(argv[3], "s16") && strcmp(argv[3], "u8"))) {
+		fprintf(stderr, "usage: kwrec RATE CHANNELS s16|u8 FRAMES FILE|- [PERIOD [PERIODS]]\n");
 		return 2;
 	}
 	unsigned rate = (unsigned)atoi(argv[1]), ch = (unsigned)atoi(argv[2]);
 	int s16 = !strcmp(argv[3], "s16");
 	unsigned long frames = strtoul(argv[4], NULL, 10);
-	unsigned fb = ch * (s16 ? 2 : 1), period = rate * 16 / 1000 > 64 ? rate * 16 / 1000 : 64;
+	unsigned fb = ch * (s16 ? 2 : 1);
+	unsigned period = argc >= 7 ? (unsigned)atoi(argv[6]) : (rate * 16 / 1000 > 64 ? rate * 16 / 1000 : 64);
+	unsigned periods = argc >= 8 ? (unsigned)atoi(argv[7]) : 4;
 	int out = strcmp(argv[5], "-") ? open(argv[5], O_WRONLY | O_CREAT | O_TRUNC, 0644) : 1;
 	int fd = open("/dev/snd/pcmC0D0c", O_RDONLY | O_CLOEXEC);
 
@@ -87,7 +89,7 @@ int main(int argc, char **argv)
 	hw_set(&hw, SNDRV_PCM_HW_PARAM_CHANNELS, ch);
 	hw_set(&hw, SNDRV_PCM_HW_PARAM_RATE, rate);
 	hw_set(&hw, SNDRV_PCM_HW_PARAM_PERIOD_SIZE, period);
-	hw_set(&hw, SNDRV_PCM_HW_PARAM_PERIODS, 4);
+	hw_set(&hw, SNDRV_PCM_HW_PARAM_PERIODS, periods);
 	if (ioctl(fd, SNDRV_PCM_IOCTL_HW_PARAMS, &hw) < 0)
 		return fail("HW_PARAMS");
 	unsigned buffer = hw_iv(&hw, SNDRV_PCM_HW_PARAM_BUFFER_SIZE)->min;

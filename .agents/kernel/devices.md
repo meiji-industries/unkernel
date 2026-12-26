@@ -150,14 +150,14 @@ Hz, plus OSS `/dev/dsp` (SND_PCM_OSS); no mixer, no PCM timer, no
   and `wasm_driver_sound_read(buf, bytes)`, which the host fills during
   the call, answering with the bytes it wrote.
 - A kernel timer per stream on the host's monotonic clock hands over the
-  frames the elapsed time is worth every 2-10 ms (the period, 2 ms or
-  more, in a buffer of 10 ms or more); no IRQ bit. A late tick hands over
-  at most three ticks' worth (15 ms' worth when ticks are shorter than 5
-  ms), and an underrun stops the stream, so nothing spins. A capture tick
-  asks the host for that many frames and fills what it did not have with
-  silence, so a capture never waits for the host (a microphone not
-  granted yet records silence); a program that does not read gets an
-  overrun.
+  frames the elapsed time is worth every 1-10 ms (half the period,
+  clamped, with periods of 1 ms or more in a buffer of 10 ms or more); no
+  IRQ bit. A late tick hands over at most three clamped periods' worth
+  (15-30 ms), and an underrun stops the stream, so nothing spins. A
+  capture tick asks the host for that many frames and fills what it did
+  not have with silence, so a capture never waits for the host (a
+  microphone not granted yet records silence); a program that does not
+  read gets an overrun.
 - A blocking read or write has no timeout (`substream->wait_time`):
   ALSA's default (1.1 buffers, 100 ms at least) is for a DMA engine that
   stopped, and here a wait that long only means the host did not run the

@@ -3,7 +3,7 @@
 // The guest's sound in a browser: a SoundSink (core/sound.ts) that plays
 // the PCM with Web Audio. createKernel({ sound: createAudioOut() })
 //
-// - The kernel hands over PCM from a timer every 2-10 ms, inline from inside
+// - The kernel hands over PCM from a timer every 1-10 ms, inline from inside
 //   a synchronous import, while the main thread is busy running the guest
 //   (it only gets back to its event loop at the kernel's 20 ms yields and
 //   when idle). So the chunks are posted at once to an AudioWorklet, whose

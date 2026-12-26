@@ -9,7 +9,7 @@ when the host has audio (wasm_driver_sound_init() < 0 means none, so a
 normal boot only pays for the code). With audio it is card 0 with one
 PCM (hw:0,0: /dev/snd/pcmC0D0p and controlC0), no mixer: U8 and S16_LE,
 mono or stereo, 8000-48000 Hz (continuous), up to 64 KiB of buffer,
-periods of 2 ms or more in a buffer of 10 ms or more. The PCM has a
+periods of 1 ms or more in a buffer of 10 ms or more. The PCM has a
 capture substream too (/dev/snd/pcmC0D0c) with the same formats when
 the init import's value has KWSND_INIT_CAPTURE (bit 30) set: a host
 that does not know of capture never sets it, and the capture imports
@@ -24,7 +24,7 @@ hw_params), which is direct-mapped, so the host reads and writes it at
 a plain linear address and mmap works through remap_pfn_range.
 
 An hrtimer on CLOCK_MONOTONIC (the host's monotonic clock) paces each
-stream every 2 to 10 ms (the period time, clamped). For playback each
+stream every 1 to 10 ms (half the period, clamped). For playback each
 tick hands the frames the elapsed time is worth to
 wasm_driver_sound_write(), which copies them out during the call, and
 advances the hardware pointer by as much; the host's return value
@@ -32,8 +32,8 @@ advances the hardware pointer by as much; the host's return value
 appl_ptr are never sent unless the stream fills silence: the pointer
 still advances, so the core sees an underrun and stops the stream, and
 the host plays silence. A late tick (a long stay in the kernel)
-advances by three ticks' worth at most, or 15 ms' worth with ticks
-shorter than 5 ms, and skips the rest, so the queued frames play on at
+advances by three clamped periods' worth at most (15 to 30 ms), and
+skips the rest, so the queued frames play on at
 the normal pace rather than being rushed out, and the pointer never
 moves by a whole buffer.
 
@@ -70,8 +70,8 @@ before its frames.
 ---
  sound/drivers/Kconfig  |   9 +
  sound/drivers/Makefile |   2 +
- sound/drivers/kwsnd.c  | 550 +++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 561 insertions(+)
+ sound/drivers/kwsnd.c  | 554 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 565 insertions(+)
  create mode 100644 sound/drivers/kwsnd.c
 
 diff --git a/sound/drivers/Kconfig b/sound/drivers/Kconfig
@@ -116,7 +116,7 @@ diff --git a/sound/drivers/kwsnd.c b/sound/drivers/kwsnd.c
 new file mode 100644
 --- /dev/null
 +++ b/sound/drivers/kwsnd.c
-@@ -0,0 +1,550 @@
+@@ -0,0 +1,554 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * kwsnd: ALSA playback to, and capture from, the JavaScript host (unkernel).
@@ -135,7 +135,7 @@ new file mode 100644
 + * plain linear address.
 + *
 + * Playback is paced by an hrtimer on CLOCK_MONOTONIC, which is the host's
-+ * monotonic clock (WASI clock_time_get), every 2 to 10 ms (the period time,
++ * monotonic clock (WASI clock_time_get), every 1 to 10 ms (half the period,
 + * clamped). Each tick works out how many frames the elapsed time is worth,
 + * hands that many frames of the ring to the host with
 + * wasm_driver_sound_write() (the host copies them out during the call) and
@@ -150,8 +150,8 @@ new file mode 100644
 + * filling as dmix uses, keeps running) but only the written part goes to
 + * the host, which plays silence for the rest. A tick that comes late (a
 + * long stay in the kernel, a host that did not run) advances by three
-+ * ticks' worth at most (15 ms' worth with ticks shorter than 5 ms, so a
-+ * short period tolerates the same stall) and skips the rest of the missed
++ * clamped periods' worth at most (15 to 30 ms, so a short period
++ * tolerates the same stall) and skips the rest of the missed
 + * time: the queued frames then play on at the normal pace instead of being
 + * rushed out, the program sees no underrun from the stall alone, and the
 + * pointer never moves by a whole buffer, which the core cannot see.
@@ -208,7 +208,7 @@ new file mode 100644
 +#define KWSND_EV_START		3
 +#define KWSND_EV_STOP		4	/* rate = 1 when the stream drained */
 +
-+#define KWSND_TICK_MIN_NS	(2 * NSEC_PER_MSEC)
++#define KWSND_TICK_MIN_NS	(1 * NSEC_PER_MSEC)
 +#define KWSND_TICK_MAX_NS	(10 * NSEC_PER_MSEC)
 +/* The shortest buffer: a short period is no reason for less slack. */
 +#define KWSND_BUFFER_MIN_NS	(10 * NSEC_PER_MSEC)
@@ -541,15 +541,19 @@ new file mode 100644
 +	struct kwsnd_stream *s = runtime->private_data;
 +	u64 period_ns = div_u64((u64)runtime->period_size * NSEC_PER_SEC,
 +				runtime->rate);
++	u64 burst_ns = max_t(u64,
++			     3 * clamp_t(u64, period_ns, KWSND_TICK_MIN_NS,
++					 KWSND_TICK_MAX_NS),
++			     KWSND_BURST_MIN_NS);
 +
 +#ifdef CONFIG_SMP
 +	cancel_work_sync(&s->kick);	/* its events go before the prepare */
 +#endif
 +	hrtimer_cancel(&s->timer);
-+	s->tick_ns = clamp_t(u64, period_ns, KWSND_TICK_MIN_NS, KWSND_TICK_MAX_NS);
++	s->tick_ns = clamp_t(u64, period_ns / 2, KWSND_TICK_MIN_NS,
++			     KWSND_TICK_MAX_NS);
 +	s->burst = min_t(u64, runtime->buffer_size - 1,
-+			 div_u64(max_t(u64, 3 * s->tick_ns, KWSND_BURST_MIN_NS) *
-+				 runtime->rate, NSEC_PER_SEC));
++			 div_u64(burst_ns * runtime->rate, NSEC_PER_SEC));
 +	runtime->delay = 0;
 +	kwsnd_event(s, s->capture, KWSND_EV_PREPARE, runtime->rate,
 +		    runtime->channels, runtime->format);

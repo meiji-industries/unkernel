@@ -122,7 +122,7 @@ export interface SoundSource {
 	onState?: (state: SoundState, event: SoundEvent) => void;
 	/**
 	 * Captured sound, pulled while the stream runs, from inside a kernel
-	 * import every 2-10 ms (so return at once): write up to out.length mono
+	 * import every 1-10 ms (so return at once): write up to out.length mono
 	 * samples in [-1, 1] at `rate` Hz into `out`, in order, and return how
 	 * many. The guest gets silence for the rest, and the stream goes on.
 	 */

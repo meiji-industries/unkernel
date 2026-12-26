@@ -923,6 +923,76 @@ console.log(r.stdout + r.stderr);
 		assert.ok(producer, "onRing got the ring");
 	});
 
+	ownerThread(true, () => test("sound: kwsnd accepts 1 ms periods, keeps the 10 ms buffer floor, paces at half-period, and preserves burst catch-up", { skip: noCaptureTools }, async (t) => {
+		let chunks: number[] = [];
+		let stallAfter = -1;
+		let stallMs = 0;
+		const vm = await boot(t, {
+			worker: false,
+			log: () => {},
+			disks: [],
+			soundIn: {
+				read: (out) => {
+					chunks.push(out.length);
+					if (stallAfter >= 0 && chunks.length === stallAfter) {
+						const end = performance.now() + stallMs;
+						while (performance.now() < end) {}
+					}
+					out.fill(0);
+					return out.length;
+				},
+			},
+		});
+		const { s, waitFor } = screen(vm);
+		await waitFor(PROMPT);
+		const run = async (cmd: string) => {
+			const at = s.text.length;
+			vm.write(`${cmd}; echo RC=$?\n`);
+			await waitFor(/RC=\d+/, at);
+			return s.text.slice(at);
+		};
+
+		// 1. 64 frames @ 44.1 kHz (1.45 ms period) in 8 periods (11.6 ms buffer): accepted.
+		let out = await run("kwrec 44100 1 s16 4410 /dev/null 64 8");
+		assert.match(out, /kwrec: 4410 frames, 0 overrun\(s\)[\s\S]*RC=0/);
+
+		// 2. 32 frames @ 44.1 kHz (0.73 ms < 1 ms period floor): rejected.
+		out = await run("kwrec 44100 1 s16 4410 /dev/null 32 16");
+		assert.match(out, /HW_PARAMS: Invalid argument[\s\S]*RC=1/);
+
+		// 3. 16 kHz voice: 2 x 160 frames (20 ms >= 10 ms buffer floor): accepted.
+		out = await run("kwrec 16000 1 s16 3200 /dev/null 160 2");
+		assert.match(out, /kwrec: 3200 frames, 0 overrun\(s\)[\s\S]*RC=0/);
+
+		// 4. 4 x 64 frames @ 44.1 kHz (5.8 ms < 10 ms buffer floor): rejected.
+		out = await run("kwrec 44100 1 s16 4410 /dev/null 64 4");
+		assert.match(out, /HW_PARAMS: Invalid argument[\s\S]*RC=1/);
+
+		// 5. 512 frames @ 44.1 kHz (11.6 ms) in a 2-period ring: half-period ticks (~5.8 ms, ~256 f)
+		// instead of the 10 ms cap (~441 f), with zero overruns.
+		chunks = [];
+		out = await run("kwrec 44100 1 s16 11025 /dev/null 512 2");
+		assert.match(out, /kwrec: 11025 frames, 0 overrun\(s\)[\s\S]*RC=0/);
+		assert.ok(chunks.length >= 25, `expected half-period ticks, got ${chunks.length} chunks`);
+		const sorted = [...chunks].sort((a, b) => a - b);
+		const median = sorted[Math.floor(sorted.length / 2)]!;
+		assert.ok(median <= 350, `expected half-period chunk (~256 f), got median ${median} f (${chunks.slice(0, 12).join(",")})`);
+
+		// 6. Period-based burst catch-up: a 22 ms stall on a 512 f / 44.1 kHz 8-period ring must hand
+		// over > 20 ms (>= 880 f; burst is 30 ms / 1323 f), not the shrunk 17.4 ms (768 f) cap.
+		chunks = [];
+		stallAfter = 4;
+		stallMs = 22;
+		out = await run("kwrec 44100 1 s16 16384 /dev/null 512 8");
+		stallAfter = -1;
+		assert.match(out, /kwrec: 16384 frames, 0 overrun\(s\)[\s\S]*RC=0/);
+		const maxChunk = Math.max(...chunks);
+		assert.ok(maxChunk >= 880, `expected >= 880 f catch-up after 22 ms stall, got max ${maxChunk} f (${chunks.slice(0, 12).join(",")})`);
+
+		vm.write("poweroff\n");
+		assert.equal((await vm.exited).code, 0);
+	}));
+
 	// The camera (kwcam, camera.ts): kwcap (guest/src/test/kwcap.c) streams /dev/video0 with V4L2's ioctls (MMAP, as
 	// v4l2-ctl --stream-mmap) and prints each frame's sequence number, FNV-1a hash and timestamp.
 	const fnv1a = (b: Uint8Array) => {
