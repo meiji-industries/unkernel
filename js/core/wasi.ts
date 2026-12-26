@@ -103,10 +103,12 @@ function realtimeNs(): bigint {
  * Browsers raise a nested setTimeout() below 4 ms to 4 ms (about 5 ms between
  * wakes, measured in Chrome and Safari workers, 2026-11-24), and an idle
  * kernel's timers are nested: it resumes in the timer's own task. A timed
- * Atomics.waitAsync() is not raised (about 2.5 ms for 2 ms), so short idle
- * waits also wait on this word, which nothing changes. Null where a
- * SharedArrayBuffer or waitAsync is missing (a page that is not cross-origin
- * isolated): those wake late.
+ * Atomics.waitAsync() is not raised (about 1.3 ms for 1 ms, 2.5 ms for 2 ms),
+ * so sub-4 ms idle waits also wait on this word, which nothing changes. On
+ * SMP, watchIrqWord() already arms an Atomics.waitAsync() with the same
+ * timeout, so shortWait() is only needed on UP or before secondaries start.
+ * Null where a SharedArrayBuffer or waitAsync is missing (a page that is not
+ * cross-origin isolated): those wake late.
  */
 let shortWaitWord: Int32Array | null | undefined;
 const SHORT_WAIT_MS = 4;
@@ -345,6 +347,62 @@ export class WasiHost {
 		}
 	}
 
+	/** Implementation of WASI poll_oneoff (also called directly by tests). */
+	pollOneoff(inp: number, out: number, nsubs: number, nevents: number): number | Promise<number> {
+		const k = this.k;
+		if (k.result) return stackDropped();
+		if (!nsubs) return ERRNO.INVAL;
+		const subs = this.subscriptions(inp, nsubs);
+		const now = this.ready(subs);
+		if (now.length) {
+			this.writeEvents(out, nevents, now);
+			return ERRNO.SUCCESS;
+		}
+		// Events that arrived through a poller: handled, so do not wait (maybe no event at all, as after a wake).
+		if (k.poller?.idle()) {
+			this.writeEvents(out, nevents, this.ready(subs));
+			return ERRNO.SUCCESS;
+		}
+		let wait = Infinity;
+		for (const s of subs)
+			if (s.tag === EVENTTYPE_CLOCK) wait = Math.min(wait, Number(s.deadline! - this.clockNs(s.clock!)) / 1e6);
+		if (wait <= 0) {
+			const late = this.ready(subs);
+			if (late.length) {
+				this.writeEvents(out, nevents, late);
+				return ERRNO.SUCCESS;
+			}
+		}
+		k.stats.idles++;
+		// Round positive waits up to whole ms: setTimeout truncates and Node's
+		// Atomics.waitAsync rounds to nearest ms (so < 0.5 ms wakes immediately
+		// and e.g. 1.3 ms wakes early at 1 ms and busy re-polls on both UP and
+		// SMP). Chrome already ceils Atomics.waitAsync timeouts internally.
+		const waitMs = wait === Infinity ? Infinity : Math.max(1, Math.ceil(wait));
+		return new Promise<number>((resolve, reject) => {
+			let timer: ReturnType<typeof setTimeout> | null = null;
+			let settled = false;
+			const done = () => {
+				if (settled) return;
+				settled = true;
+				if (timer !== null) clearTimeout(timer);
+				k.idleWake = null;
+				k.poller?.awake();
+				if (k.result) return reject(STACK_DROPPED); // stopped while idle: unwind, never run again
+				this.writeEvents(out, nevents, this.ready(subs));
+				resolve(ERRNO.SUCCESS);
+			};
+			k.idleWake = done;
+			if (waitMs !== Infinity) timer = setTimeout(done, waitMs);
+			// SMP watchIrqWord already arms an Atomics.waitAsync with waitMs;
+			// on UP (or before secondaries start), shortWait avoids browser 4 ms clamping.
+			if (waitMs < SHORT_WAIT_MS && (!k.secondaries.length || k.irqAddr === undefined))
+				shortWait(done, waitMs);
+			// SMP: an IPI from another CPU (a change of wasm_host_irqs).
+			k.watchIrqWord(done, waitMs === Infinity ? 60000 : waitMs);
+		});
+	}
+
 	imports(): Record<string, unknown> {
 		const w = this;
 		const k = this.k;
@@ -485,44 +543,9 @@ export class WasiHost {
 			// (JSPI) Suspends only when nothing is ready yet. Any host event
 			// (console input, a network frame, a block completion: Kernel.wake)
 			// ends the wait early, possibly with no event at all.
-			poll_oneoff: new WebAssembly.Suspending((inp: number, out: number, nsubs: number, nevents: number) => {
-				if (k.result) return stackDropped();
-				if (!nsubs) return ERRNO.INVAL;
-				const subs = w.subscriptions(inp, nsubs);
-				const now = w.ready(subs);
-				if (now.length) {
-					w.writeEvents(out, nevents, now);
-					return ERRNO.SUCCESS;
-				}
-				// Events that arrived through a poller: handled, so do not wait (maybe no event at all, as after a wake).
-				if (k.poller?.idle()) {
-					w.writeEvents(out, nevents, w.ready(subs));
-					return ERRNO.SUCCESS;
-				}
-				k.stats.idles++;
-				let wait = Infinity;
-				for (const s of subs)
-					if (s.tag === EVENTTYPE_CLOCK) wait = Math.min(wait, Number(s.deadline! - w.clockNs(s.clock!)) / 1e6);
-				return new Promise<number>((resolve, reject) => {
-					let timer: ReturnType<typeof setTimeout> | null = null;
-					let settled = false;
-					const done = () => {
-						if (settled) return;
-						settled = true;
-						if (timer !== null) clearTimeout(timer);
-						k.idleWake = null;
-						k.poller?.awake();
-						if (k.result) return reject(STACK_DROPPED); // stopped while idle: unwind, never run again
-						w.writeEvents(out, nevents, w.ready(subs));
-						resolve(ERRNO.SUCCESS);
-					};
-					k.idleWake = done;
-					if (wait !== Infinity) timer = setTimeout(done, Math.max(0, wait));
-					if (wait >= 1 && wait < SHORT_WAIT_MS) shortWait(done, wait);
-					// SMP: an IPI from another CPU (a change of wasm_host_irqs).
-					k.watchIrqWord(done, wait === Infinity ? 60000 : Math.max(0, wait));
-				});
-			}),
+			poll_oneoff: new WebAssembly.Suspending((inp: number, out: number, nsubs: number, nevents: number) =>
+				w.pollOneoff(inp, out, nsubs, nevents),
+			),
 			// (JSPI) Let the event loop run while user code is busy.
 			sched_yield: new WebAssembly.Suspending(() => {
 				if (k.result) return stackDropped();
